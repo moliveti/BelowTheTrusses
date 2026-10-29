@@ -8,6 +8,8 @@ import { getLogoBuffer } from "@/lib/pdf/logo";
 import { COMPANY_INFO } from "@/lib/pdf/companyInfo";
 import { contentHash, serveStoredOrGenerate } from "@/lib/pdf/store";
 import { clientVisibleLineItems } from "@/lib/quotes/pdfScope";
+import { quotePaymentTerms, quoteTotalLabel, type PaymentTerm, type QuoteBilling } from "@/lib/quotes/billing";
+import { optionName } from "@/lib/quotes/options";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -18,6 +20,8 @@ const styles = StyleSheet.create({
   leftCol: { flexShrink: 1 },
   rightCol: { alignItems: "flex-end" },
   title: { fontFamily: "Helvetica-Bold", fontSize: 16, marginBottom: 2 },
+  optionLine: { fontFamily: "Helvetica-Bold", fontSize: 11, marginBottom: 4 },
+  siteLabel: { marginTop: 8 },
   validityLine: { fontFamily: "Helvetica-Bold", fontSize: 9, marginBottom: 14 },
   logo: { width: 150, marginBottom: 8 },
   boldLabel: { fontFamily: "Helvetica-Bold", fontSize: 10, marginBottom: 4 },
@@ -39,50 +43,16 @@ function fmtUsd(n: number): string {
   return n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 }
 
-interface PaymentTerm {
-  label: string;
-  // null when the split isn't a fixed rule (Commercial/Furniture amounts
-  // are set later, at contract time) -- only Residential's quote-stage
-  // formula below is precise enough to state a figure now.
-  amount: number | null;
-}
-
-// Residential: if the quote is Construction Documents scope only (no other
-// section has hours), it's a 2-payment split -- 50% at signing, 50% when
-// documents are sent to the client. Otherwise it's the standard 4-payment
-// structure: the 3rd and 4th payments are a fixed $500 each, and whatever
-// remains of the total is split evenly across the 1st and 2nd.
-function residentialPaymentTerms(
-  lineItems: { section: string; hours: number }[],
-  total: number
-): PaymentTerm[] {
-  const hasNonCdWork = lineItems.some((li) => li.section !== "Construction Documents" && li.hours > 0);
-  if (!hasNonCdWork) {
-    const half = total / 2;
-    return [
-      { label: "1st Payment — due upon Signed Contract", amount: half },
-      { label: "2nd Payment — due when Documents are Sent to Client", amount: half },
-    ];
-  }
-  const fixedPayment = 500;
-  const remainder = Math.max(0, total - fixedPayment * 2);
-  const split = remainder / 2;
-  return [
-    { label: "1st Payment — due upon Signed Contract", amount: split },
-    { label: "2nd Payment — due when Construction Documents are sent to the GC for bidding", amount: split },
-    { label: "3rd Payment — due at the Electrical/Plumbing Rough-In Walkthrough", amount: fixedPayment },
-    { label: "4th and Final Payment — due after the Final Punch Walkthrough", amount: fixedPayment },
-  ];
-}
-
-function nonResidentialPaymentTerms(projectType: string): PaymentTerm[] {
-  if (projectType === "Commercial") {
-    return [
-      { label: "Initial Payment — due upon Signed Contract", amount: null },
-      { label: "Final Payment — due upon Substantial Completion of the Project", amount: null },
-    ];
-  }
-  return [{ label: "Billed hourly at the Project Management rate, invoiced monthly based on hours worked", amount: null }];
+/** A general contractor's quote is addressed to the contractor; the homeowner's address is the project site. */
+interface BillTo {
+  name: string;
+  email: string | null;
+  phone: string | null;
+  address: string | null;
+  city: string | null;
+  state: string | null;
+  zip: string | null;
+  projectName: string;
 }
 
 interface QuotePdfProps {
@@ -104,29 +74,63 @@ interface QuotePdfProps {
   pmFeeLabel: string | null;
   pmFeeAmount: number;
   total: number;
+  // The fields below are only present when they apply, so a plain quote prints (and hashes) exactly as before.
+  /** Which of several quotes this is ("Kitchen only", "Option B"). */
+  optionLabel?: string;
+  billTo?: BillTo;
+  /** "Estimated Total" for hourly quotes. */
+  totalLabel?: string;
 }
+
+const cityLine = (city: string | null, state: string | null, zip: string | null) =>
+  [city, [state, zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
 
 function QuotePdf(props: QuotePdfProps) {
   const sections = Array.from(new Set(props.lineItems.map((li) => li.section)));
+  const { billTo } = props;
   return (
     <Document>
       <Page size="LETTER" style={styles.page}>
         <View style={styles.topRow}>
           <View style={styles.leftCol}>
             <Text style={styles.title}>{props.projectType} Quote</Text>
+            {props.optionLabel && <Text style={styles.optionLine}>{props.optionLabel}</Text>}
             <Text style={styles.validityLine}>
               Valid from {new Date(props.createdAt).toLocaleDateString()} for 30 days only.
             </Text>
             <Text style={styles.boldLabel}>Prepared for:</Text>
-            <Text style={styles.clientNameText}>{props.leadName}</Text>
-            {props.leadAddress && <Text style={styles.leftText}>{props.leadAddress}</Text>}
-            {(props.leadCity || props.leadState || props.leadZip) && (
-              <Text style={styles.leftText}>
-                {[props.leadCity, [props.leadState, props.leadZip].filter(Boolean).join(" ")].filter(Boolean).join(", ")}
-              </Text>
+            {billTo ? (
+              <>
+                <Text style={styles.clientNameText}>{billTo.name}</Text>
+                {billTo.address && <Text style={styles.leftText}>{billTo.address}</Text>}
+                {(billTo.city || billTo.state || billTo.zip) && (
+                  <Text style={styles.leftText}>{cityLine(billTo.city, billTo.state, billTo.zip)}</Text>
+                )}
+                {billTo.phone && <Text style={styles.leftText}>Tel: {billTo.phone}</Text>}
+                {billTo.email && <Text style={styles.leftText}>Email: {billTo.email}</Text>}
+                <Text style={[styles.boldLabel, styles.siteLabel]}>Project:</Text>
+                <Text style={styles.leftText}>{billTo.projectName}</Text>
+                {(props.leadAddress || props.leadCity || props.leadState || props.leadZip) && (
+                  <>
+                    <Text style={[styles.boldLabel, styles.siteLabel]}>Project site:</Text>
+                    {props.leadAddress && <Text style={styles.leftText}>{props.leadAddress}</Text>}
+                    {(props.leadCity || props.leadState || props.leadZip) && (
+                      <Text style={styles.leftText}>{cityLine(props.leadCity, props.leadState, props.leadZip)}</Text>
+                    )}
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <Text style={styles.clientNameText}>{props.leadName}</Text>
+                {props.leadAddress && <Text style={styles.leftText}>{props.leadAddress}</Text>}
+                {(props.leadCity || props.leadState || props.leadZip) && (
+                  <Text style={styles.leftText}>{cityLine(props.leadCity, props.leadState, props.leadZip)}</Text>
+                )}
+                {props.leadPhone && <Text style={styles.leftText}>Tel: {props.leadPhone}</Text>}
+                {props.leadEmail && <Text style={styles.leftText}>Email: {props.leadEmail}</Text>}
+              </>
             )}
-            {props.leadPhone && <Text style={styles.leftText}>Tel: {props.leadPhone}</Text>}
-            {props.leadEmail && <Text style={styles.leftText}>Email: {props.leadEmail}</Text>}
           </View>
           <View style={styles.rightCol}>
             <Image src={props.logo} style={styles.logo} />
@@ -187,7 +191,9 @@ function QuotePdf(props: QuotePdfProps) {
               <Text>{fmtUsd(props.pmFeeAmount)}</Text>
             </View>
           )}
-          <Text style={styles.grandTotal}>Total: {fmtUsd(props.total)}</Text>
+          <Text style={styles.grandTotal}>
+            {props.totalLabel ?? "Total"}: {fmtUsd(props.total)}
+          </Text>
         </View>
       </Page>
     </Document>
@@ -206,12 +212,22 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const { data: quote, error } = await supabase
     .from("quotes")
     .select(
-      "id, project_id, project_type, discount_type, discount_value, pm_hourly_rate, pm_estimated_hours, subtotal, total, created_at, leads(name, email, phone, address, city, state, zip)"
+      "id, lead_id, project_id, project_type, discount_type, discount_value, pm_hourly_rate, pm_estimated_hours, subtotal, total, billing_method, fee_cap, option_label, created_at, leads(name, email, phone, address, city, state, zip), projects(name, clients(name, email, phone, address, city, state, zip, is_general_contractor))"
     )
     .eq("id", id)
     .maybeSingle();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!quote) return NextResponse.json({ error: "Quote not found." }, { status: 404 });
+
+  // Where this quote sits among the lead's quotes, so an unnamed one can print as "Option B".
+  const { data: siblings, error: siblingsError } = await supabase
+    .from("quotes")
+    .select("id")
+    .eq("lead_id", quote.lead_id)
+    .order("created_at", { ascending: true });
+  if (siblingsError) return NextResponse.json({ error: siblingsError.message }, { status: 500 });
+  const position = Math.max(0, (siblings ?? []).findIndex((s) => s.id === id));
+  const optionLabel = optionName(quote.option_label, position, siblings?.length ?? 1);
 
   const { data: lineItems, error: lineItemsError } = await supabase
     .from("quote_line_items")
@@ -230,10 +246,31 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     rate: li.rate,
     amount: li.amount,
   }));
-  const paymentTerms =
-    quote.project_type === "Residential"
-      ? residentialPaymentTerms(mappedLineItems, quote.total)
-      : nonResidentialPaymentTerms(quote.project_type);
+  // Billing choices (hourly, capped) apply to residential quotes only.
+  const billing: QuoteBilling = quote.project_type === "Residential" ? quote.billing_method : "Fixed Fee";
+  const paymentTerms: PaymentTerm[] = quotePaymentTerms({
+    projectType: quote.project_type,
+    billing,
+    feeCap: quote.fee_cap,
+    lineItems: mappedLineItems,
+    total: quote.total,
+  });
+
+  // A general contractor is the client: the quote goes to them, and the homeowner's address is the site.
+  const project = Array.isArray(quote.projects) ? quote.projects[0] : quote.projects;
+  const projectClient = project ? (Array.isArray(project.clients) ? project.clients[0] : project.clients) : null;
+  const billTo: BillTo | undefined = projectClient?.is_general_contractor
+    ? {
+        name: projectClient.name,
+        email: projectClient.email ?? null,
+        phone: projectClient.phone ?? null,
+        address: projectClient.address ?? null,
+        city: projectClient.city ?? null,
+        state: projectClient.state ?? null,
+        zip: projectClient.zip ?? null,
+        projectName: project.name,
+      }
+    : undefined;
 
   // Basic Services stays in the quote and in its totals; it just isn't printed for the client.
   const pdfProps: Omit<QuotePdfProps, "logo"> = {
@@ -254,6 +291,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     pmFeeLabel: pmFeeAmount > 0 ? "Project Management (est.)" : null,
     pmFeeAmount,
     total: quote.total,
+    ...(optionLabel ? { optionLabel } : {}),
+    ...(billTo ? { billTo } : {}),
+    ...(billing !== "Fixed Fee" ? { totalLabel: quoteTotalLabel(billing) } : {}),
   };
 
   return serveStoredOrGenerate({

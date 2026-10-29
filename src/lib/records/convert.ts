@@ -4,10 +4,27 @@ import { toIsoDate } from "@/lib/hours/dates";
 type Db = ReturnType<typeof createClient>;
 type Result<T> = ({ ok: true } & T) | { error: string };
 
-/** A contract has gone out: the quote is approved and its lead moves to Contract Submitted. */
-export async function markContractSent(db: Db, projectId: string): Promise<Result<object>> {
-  const quotes = await db.from("quotes").update({ status: "accepted" }).eq("project_id", projectId).in("status", ["draft", "sent"]);
-  if (quotes.error) return { error: quotes.error.message };
+/**
+ * The client chose a quote: it becomes accepted and any other open options on the
+ * project are set aside ("superseded"). With no chosen quote -- a project from before
+ * quotes had options, which has just the one -- every open quote is accepted.
+ */
+async function settleQuotes(db: Db, projectId: string, chosenQuoteIds: string[]): Promise<{ error: string } | null> {
+  const open = ["draft", "sent"];
+  if (chosenQuoteIds.length === 0) {
+    const all = await db.from("quotes").update({ status: "accepted" }).eq("project_id", projectId).in("status", open);
+    return all.error ? { error: all.error.message } : null;
+  }
+  const accepted = await db.from("quotes").update({ status: "accepted" }).in("id", chosenQuoteIds).in("status", open);
+  if (accepted.error) return { error: accepted.error.message };
+  const rest = await db.from("quotes").update({ status: "superseded" }).eq("project_id", projectId).in("status", open);
+  return rest.error ? { error: rest.error.message } : null;
+}
+
+/** A contract has gone out: the chosen quote is approved, the other options are set aside, and its lead moves to Contract Submitted. */
+export async function markContractSent(db: Db, projectId: string, acceptedQuoteId: string | null): Promise<Result<object>> {
+  const settled = await settleQuotes(db, projectId, acceptedQuoteId ? [acceptedQuoteId] : []);
+  if (settled) return settled;
 
   const leads = await db
     .from("leads")
@@ -47,8 +64,12 @@ export async function markProjectSigned(db: Db, projectId: string): Promise<Resu
     .is("signed_at", null);
   if (contracts.error) return { error: contracts.error.message };
 
-  const quotes = await db.from("quotes").update({ status: "accepted" }).eq("project_id", projectId).in("status", ["draft", "sent"]);
-  if (quotes.error) return { error: quotes.error.message };
+  // The quote the contract was built from is the one that was accepted.
+  const { data: contractRows, error: contractRowsError } = await db.from("contracts").select("quote_id").eq("project_id", projectId);
+  if (contractRowsError) return { error: contractRowsError.message };
+  const chosen = (contractRows ?? []).map((c) => c.quote_id).filter((id): id is string => Boolean(id));
+  const settled = await settleQuotes(db, projectId, chosen);
+  if (settled) return settled;
 
   const { data: leads, error: leadsError } = await db
     .from("leads")

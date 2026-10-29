@@ -3,13 +3,12 @@ import Link from "next/link";
 import { getMyRole } from "@/lib/profile";
 import { canBuildQuotes } from "@/lib/permissions";
 import { getProjectDetail } from "@/lib/projects/queries";
-import { getQuoteForProject } from "@/lib/quotes/queries";
+import { getQuotesForProject } from "@/lib/quotes/queries";
 import { getContractForProject } from "@/lib/contracts/queries";
 import { getProjectSubcontractorAssignments, getSubcontractorRates } from "@/lib/hours/queries";
 import { createClient } from "@/lib/supabase/server";
 import { AppShell } from "@/components/AppShell";
 import { MilestoneSection } from "@/components/projects/MilestoneSection";
-import { ScopeSection } from "@/components/projects/ScopeSection";
 import { ProjectStatusActions } from "@/components/projects/ProjectStatusActions";
 import { HoursCostSection } from "@/components/projects/HoursCostSection";
 import { BillingSection } from "@/components/projects/BillingSection";
@@ -28,7 +27,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
   const project = await getProjectDetail(id);
   if (!project) notFound();
 
-  const quote = canBuildQuotes(role) ? await getQuoteForProject(id) : null;
+  const quotes = canBuildQuotes(role) ? await getQuotesForProject(id) : [];
   const contract = canBuildQuotes(role) ? await getContractForProject(id) : null;
   const [assignments, contractors] = canBuildQuotes(role)
     ? await Promise.all([getProjectSubcontractorAssignments(), getSubcontractorRates()])
@@ -78,7 +77,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
         {project.notes && <p className="mt-2 text-sm text-ink/60">{project.notes}</p>}
       </section>
 
-      {canBuildQuotes(role) && <ProjectStatusActions project={project} quote={quote} contract={contract} />}
+      {canBuildQuotes(role) && <ProjectStatusActions project={project} quotes={quotes} contract={contract} />}
 
       <CollapsibleSection title="Billing">
         <BillingSection
@@ -90,16 +89,6 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
           addonHours={project.addonHours}
           addonHourlyRate={project.addonHourlyRate}
           furnitureCommissionRate={project.furnitureCommissionRate}
-        />
-      </CollapsibleSection>
-
-      <CollapsibleSection title="Scope">
-        <ScopeSection
-          key={project.type}
-          projectId={project.id}
-          initialScopeTags={project.scopeTags}
-          contractValue={project.contractValue}
-          projectType={project.type}
         />
       </CollapsibleSection>
 

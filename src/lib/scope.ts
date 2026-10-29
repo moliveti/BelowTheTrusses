@@ -36,7 +36,13 @@ export const SCOPE_TO_SELECTION_CATEGORIES: Record<string, string[]> = {
 // spreadsheet ships with the same blank-hours checklist). "Finish
 // Selections" hours are not typed directly -- they're the live sum of the
 // selection_catalog checklist (see quote_selections).
-export type QuoteSection = "Construction Documents" | "Renderings & Presentations" | "FFE" | "Construction Administration" | "Basic Services";
+export type QuoteSection =
+  | "Design Meeting"
+  | "Construction Documents"
+  | "Renderings & Presentations"
+  | "FFE"
+  | "Construction Administration"
+  | "Basic Services";
 
 export interface QuoteTaskDefault {
   section: QuoteSection;
@@ -45,6 +51,7 @@ export interface QuoteTaskDefault {
 }
 
 export const QUOTE_TASK_CATALOG: QuoteTaskDefault[] = [
+  { section: "Design Meeting", taskName: "In-Person Design Meeting", rate: 200 },
   { section: "Construction Documents", taskName: "Field Verification", rate: 200 },
   { section: "Construction Documents", taskName: "Field Input", rate: 200 },
   { section: "Construction Documents", taskName: "Floor Plan Options", rate: 200 },
@@ -74,6 +81,6 @@ export const QUOTE_TASK_CATALOG: QuoteTaskDefault[] = [
   { section: "Construction Administration", taskName: "Site Visits", rate: 200 },
   { section: "Construction Administration", taskName: "Punch List", rate: 200 },
   { section: "Construction Administration", taskName: "Scan Punch List, Transmit, Email Coordination", rate: 200 },
-  { section: "Basic Services", taskName: "Budget Development", rate: 150 },
-  { section: "Basic Services", taskName: "Contract", rate: 150 },
+  { section: "Basic Services", taskName: "Budget Development", rate: 200 },
+  { section: "Basic Services", taskName: "Contract", rate: 200 },
 ];

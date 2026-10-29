@@ -9,8 +9,12 @@ import type { MilestoneTemplateGroup } from "@/lib/milestoneTemplates/types";
 import { toIsoDate } from "@/lib/hours/dates";
 import { SCOPE_CATEGORIES } from "@/lib/scope";
 import { US_STATES } from "@/lib/usStates";
-import type { LatestQuote, SelectionCatalogItem } from "@/lib/quotes/types";
+import type { QuoteSummary, SelectionCatalogItem } from "@/lib/quotes/types";
 import { OPEN_LEAD_STATUSES, summarizePendingQuotes } from "@/lib/quotes/pipeline";
+import { BILLING_LABEL } from "@/lib/quotes/billing";
+import { canAddOption, optionName, totalRange } from "@/lib/quotes/options";
+import { QUOTE_SUMMARY_COLUMNS, toQuoteSummary } from "@/lib/quotes/summary";
+import { EDITABLE_QUOTE_STATUSES } from "@/lib/quotes/edit";
 import { fmtUsd } from "@/lib/dashboard/format";
 import type { ClientOption } from "@/lib/clients/types";
 import type { Role } from "@/lib/profile";
@@ -80,7 +84,7 @@ export function LeadsTab({
   milestoneTemplates,
   selectionCatalog,
   clients,
-  latestQuotesByLeadId: initialLatestQuotes,
+  quotesByLeadId: initialQuotes,
   role,
 }: {
   leads: Lead[];
@@ -88,13 +92,20 @@ export function LeadsTab({
   milestoneTemplates: MilestoneTemplateGroup[];
   selectionCatalog: SelectionCatalogItem[];
   clients: ClientOption[];
-  latestQuotesByLeadId: Record<string, LatestQuote>;
+  quotesByLeadId: Record<string, QuoteSummary[]>;
   role: Role | null;
 }) {
   const router = useRouter();
   const [leads, setLeads] = useState(initialLeads);
-  const [deleteTarget, setDeleteTarget] = useState<{ lead: Lead; mode: "lead" | "quote" } | null>(null);
-  const [editTarget, setEditTarget] = useState<Lead | null>(null);
+  // `quote` is set when one specific quote (of possibly several) is being deleted.
+  const [deleteTarget, setDeleteTarget] = useState<{
+    lead: Lead;
+    mode: "lead" | "quote";
+    quote?: { id: string; name: string; count: number };
+  } | null>(null);
+  const [editTarget, setEditTarget] = useState<{ lead: Lead; quoteId: string } | null>(null);
+  // Adding another quote option to a lead, starting from a copy of this quote.
+  const [optionTarget, setOptionTarget] = useState<{ lead: Lead; quoteId: string } | null>(null);
   const [notice, setNotice] = useState<{ text: string; href?: string; linkLabel?: string } | null>(null);
   const [referralSources, setReferralSources] = useState(initialReferralSources);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("active");
@@ -106,12 +117,12 @@ export function LeadsTab({
   // it with no lead yet (e.g. a client calling in directly) -- the builder
   // itself creates the lead as part of submitting.
   const [quoteTarget, setQuoteTarget] = useState<Lead | "standalone" | null>(null);
-  // Keyed by lead id so the Download PDF link and the amount quoted are
-  // available directly on every row that has a quote -- not just as a
-  // one-time toast right after creating it. The PDF link always points at the
-  // current (latest-generated) revision, since the PDF route itself
-  // regenerates from live data.
-  const [latestQuotes, setLatestQuotes] = useState(initialLatestQuotes);
+  // Keyed by lead id so the PDF links and the amounts quoted are available
+  // directly on every row that has a quote -- not just as a one-time toast
+  // right after creating it. A lead can have up to three quotes (one per
+  // scope); each PDF link points at its quote's current revision, since the
+  // PDF route itself regenerates from live data.
+  const [quotesByLead, setQuotesByLead] = useState(initialQuotes);
   // Quote amounts are owner-only (RLS), so everyone else keeps the budget/timeline column.
   const showQuoted = canBuildQuotes(role);
 
@@ -127,22 +138,49 @@ export function LeadsTab({
     setLeads((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)));
   }
 
-  function handleDeleted(target: { lead: Lead; mode: "lead" | "quote" }, summary: DeleteSummary) {
-    const { lead, mode } = target;
+  /** Re-reads one lead's quotes after a quote was created, edited or deleted, so the row shows what is really saved. */
+  async function reloadQuotes(leadId: string) {
+    const { data } = await createClient()
+      .from("quotes")
+      .select(QUOTE_SUMMARY_COLUMNS)
+      .eq("lead_id", leadId)
+      .neq("status", "superseded")
+      .order("created_at", { ascending: true });
+    setQuotesByLead((prev) => {
+      const next = { ...prev };
+      if (data && data.length > 0) next[leadId] = data.map(toQuoteSummary);
+      else delete next[leadId];
+      return next;
+    });
+  }
+
+  function handleDeleted(
+    target: { lead: Lead; mode: "lead" | "quote"; quote?: { id: string; name: string; count: number } },
+    summary: DeleteSummary
+  ) {
+    const { lead, mode, quote } = target;
     if (mode === "lead") {
       setLeads((prev) => prev.filter((l) => l.id !== lead.id));
       setExpandedId(null);
     } else if (summary.leadReset) {
       patchLead(lead.id, { status: "New Prospect", convertedProjectId: null, convertedSowId: null });
     }
-    setLatestQuotes((prev) => {
-      const next = { ...prev };
-      delete next[lead.id];
-      return next;
-    });
-    setNotice({
-      text: describeDeletion(mode === "lead" ? `Deleted lead "${lead.name}"` : `Deleted quote for "${lead.name}"`, summary),
-    });
+    if (mode === "lead") {
+      setQuotesByLead((prev) => {
+        const next = { ...prev };
+        delete next[lead.id];
+        return next;
+      });
+    } else {
+      void reloadQuotes(lead.id);
+    }
+    const subject =
+      mode === "lead"
+        ? `Deleted lead "${lead.name}"`
+        : quote && quote.count > 1
+          ? `Deleted quote "${quote.name}" for "${lead.name}"`
+          : `Deleted quote for "${lead.name}"`;
+    setNotice({ text: describeDeletion(subject, summary) });
     setDeleteTarget(null);
     router.refresh();
   }
@@ -176,7 +214,7 @@ export function LeadsTab({
   }, [leads, statusFilter]);
 
   // Counts every lead that is quoted and still open, whichever filter the table is on.
-  const pending = useMemo(() => summarizePendingQuotes(leads, latestQuotes), [leads, latestQuotes]);
+  const pending = useMemo(() => summarizePendingQuotes(leads, quotesByLead), [leads, quotesByLead]);
 
   const sorted = useMemo(() => {
     const withDays = filtered.map((l) => ({ lead: l, days: daysSince(l.lastContactedDate ?? l.createdAt) }));
@@ -193,7 +231,8 @@ export function LeadsTab({
           cmp = (a.lead.budgetRange ?? "").localeCompare(b.lead.budgetRange ?? "");
           break;
         case "quoted":
-          cmp = (latestQuotes[a.lead.id]?.total ?? -1) - (latestQuotes[b.lead.id]?.total ?? -1);
+          cmp = (totalRange((quotesByLead[a.lead.id] ?? []).map((q) => q.total))?.max ?? -1) -
+            (totalRange((quotesByLead[b.lead.id] ?? []).map((q) => q.total))?.max ?? -1);
           break;
         case "referral":
           cmp = (a.lead.referralSourceName ?? "").localeCompare(b.lead.referralSourceName ?? "");
@@ -208,7 +247,7 @@ export function LeadsTab({
       return sortAsc ? cmp : -cmp;
     });
     return withDays;
-  }, [filtered, sortField, sortAsc, latestQuotes]);
+  }, [filtered, sortField, sortAsc, quotesByLead]);
 
   function toggleSort(field: SortField) {
     if (sortField === field) setSortAsc((v) => !v);
@@ -328,7 +367,19 @@ export function LeadsTab({
                         </td>
                         {showQuoted ? (
                           <td className="px-3 py-2 text-right font-mono tabular-nums">
-                            {latestQuotes[lead.id] ? fmtUsd(latestQuotes[lead.id].total) : <span className="text-ink/40">—</span>}
+                            {(() => {
+                              const quotes = quotesByLead[lead.id] ?? [];
+                              const range = totalRange(quotes.map((q) => q.total));
+                              if (!range) return <span className="text-ink/40">—</span>;
+                              return (
+                                <>
+                                  {range.min === range.max ? fmtUsd(range.max) : `${fmtUsd(range.min)} – ${fmtUsd(range.max)}`}
+                                  {quotes.length > 1 && (
+                                    <div className="font-sans text-[10px] text-ink/50">{quotes.length} quote options</div>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </td>
                         ) : (
                           <td className="px-3 py-2 text-ink/70">
@@ -355,17 +406,19 @@ export function LeadsTab({
                               Open Project
                             </a>
                           )}
-                          {latestQuotes[lead.id] && (
+                          {(quotesByLead[lead.id] ?? []).map((q, i, all) => (
                             <a
-                              href={`/api/quotes/${latestQuotes[lead.id].id}/pdf`}
+                              key={q.id}
+                              href={`/api/quotes/${q.id}/pdf`}
                               target="_blank"
                               rel="noopener noreferrer"
+                              title={all.length > 1 ? `PDF — ${optionName(q.optionLabel, i, all.length)}` : undefined}
                               onClick={(e) => e.stopPropagation()}
-                              className="inline-block whitespace-nowrap border border-ink px-2.5 py-1 font-mono text-[10px] uppercase text-ink hover:bg-canvas"
+                              className="ml-1.5 inline-block whitespace-nowrap border border-ink px-2.5 py-1 font-mono text-[10px] uppercase text-ink first:ml-0 hover:bg-canvas"
                             >
-                              Download PDF
+                              {all.length > 1 ? `PDF ${String.fromCharCode(65 + i)}` : "Download PDF"}
                             </a>
-                          )}
+                          ))}
                         </td>
                       </tr>
                       {isOpen && (
@@ -380,10 +433,11 @@ export function LeadsTab({
                               onSourceCreated={handleSourceCreated}
                               canBuildQuote={canBuildQuotes(role)}
                               onBuildQuoteRequested={() => setQuoteTarget(lead)}
-                              hasQuote={Boolean(latestQuotes[lead.id])}
-                              onDeleteRequested={(mode) => setDeleteTarget({ lead, mode })}
+                              quotes={quotesByLead[lead.id] ?? []}
+                              onDeleteRequested={(mode, quote) => setDeleteTarget({ lead, mode, quote })}
                               onConverted={(projectId) => handleConverted(lead, projectId)}
-                              onEditQuoteRequested={() => setEditTarget(lead)}
+                              onEditQuote={(quoteId) => setEditTarget({ lead, quoteId })}
+                              onAddOption={(quoteId) => setOptionTarget({ lead, quoteId })}
                             />
                           </td>
                         </tr>
@@ -403,6 +457,8 @@ export function LeadsTab({
                       {pending.awaitingDecision.count} awaiting decision ({fmtUsd(pending.awaitingDecision.total)})
                       {pending.contractOut.count > 0 &&
                         ` · ${pending.contractOut.count} contract out (${fmtUsd(pending.contractOut.total)})`}
+                      {leads.some((l) => OPEN_LEAD_STATUSES.includes(l.status) && (quotesByLead[l.id]?.length ?? 0) > 1) &&
+                        " · a lead with several quote options counts once, at its highest"}
                     </td>
                   </tr>
                 </tfoot>
@@ -429,25 +485,45 @@ export function LeadsTab({
         <DeleteLeadDialog
           lead={deleteTarget.lead}
           mode={deleteTarget.mode}
+          quote={deleteTarget.quote}
           onClose={() => setDeleteTarget(null)}
           onDeleted={(summary) => handleDeleted(deleteTarget, summary)}
         />
       )}
 
-      {editTarget && latestQuotes[editTarget.id] && (
+      {editTarget && (
         <QuoteBuilderPanel
-          lead={editTarget}
-          editQuoteId={latestQuotes[editTarget.id].id}
+          lead={editTarget.lead}
+          editQuoteId={editTarget.quoteId}
           selectionCatalog={selectionCatalog}
           referralSources={referralSources}
           clients={clients}
           onClose={() => setEditTarget(null)}
-          onCreated={({ quoteId, total }) => {
-            setLatestQuotes((prev) => ({ ...prev, [editTarget.id]: { id: quoteId, total } }));
+          onCreated={() => {
+            void reloadQuotes(editTarget.lead.id);
             setNotice({
-              text: `Quote for "${editTarget.name}" saved. Download PDF to get the updated version; earlier PDFs stay available under Documents.`,
+              text: `Quote for "${editTarget.lead.name}" saved. Download PDF to get the updated version; earlier PDFs stay available under Documents.`,
             });
             setEditTarget(null);
+            router.refresh();
+          }}
+        />
+      )}
+
+      {optionTarget && (
+        <QuoteBuilderPanel
+          lead={optionTarget.lead}
+          optionFromQuoteId={optionTarget.quoteId}
+          selectionCatalog={selectionCatalog}
+          referralSources={referralSources}
+          clients={clients}
+          onClose={() => setOptionTarget(null)}
+          onCreated={() => {
+            void reloadQuotes(optionTarget.lead.id);
+            setNotice({
+              text: `Added another quote option for "${optionTarget.lead.name}". Each option has its own PDF; the client's choice is made when you generate the contract.`,
+            });
+            setOptionTarget(null);
             router.refresh();
           }}
         />
@@ -460,13 +536,13 @@ export function LeadsTab({
           referralSources={referralSources}
           clients={clients}
           onClose={() => setQuoteTarget(null)}
-          onCreated={({ lead: resultLead, quoteId, total }) => {
+          onCreated={({ lead: resultLead }) => {
             if (leads.some((l) => l.id === resultLead.id)) {
               patchLead(resultLead.id, resultLead);
             } else {
               upsertLead(resultLead);
             }
-            setLatestQuotes((prev) => ({ ...prev, [resultLead.id]: { id: quoteId, total } }));
+            void reloadQuotes(resultLead.id);
             setQuoteTarget(null);
             // Re-fetch so the dashboard's Pending Quotes card picks up the new quote too.
             router.refresh();
@@ -948,10 +1024,11 @@ function LeadEditPanel({
   onSourceCreated,
   canBuildQuote,
   onBuildQuoteRequested,
-  hasQuote,
+  quotes,
   onDeleteRequested,
   onConverted,
-  onEditQuoteRequested,
+  onEditQuote,
+  onAddOption,
 }: {
   lead: Lead;
   referralSources: ReferralSource[];
@@ -961,13 +1038,15 @@ function LeadEditPanel({
   onSourceCreated: (source: ReferralSource) => void;
   canBuildQuote: boolean;
   onBuildQuoteRequested: () => void;
-  hasQuote: boolean;
-  onDeleteRequested: (mode: "lead" | "quote") => void;
+  /** The lead's live quotes, oldest first: up to three, one per scope. */
+  quotes: QuoteSummary[];
+  onDeleteRequested: (mode: "lead" | "quote", quote?: { id: string; name: string; count: number }) => void;
   onConverted: (projectId: string) => void;
-  onEditQuoteRequested: () => void;
+  onEditQuote: (quoteId: string) => void;
+  onAddOption: (fromQuoteId: string) => void;
 }) {
-  // A quote can be reworked until its contract goes out; after that it's locked.
-  const canEditQuote = canBuildQuote && hasQuote && (lead.status === "New Prospect" || lead.status === "Quote Sent");
+  // Quotes can be reworked, or another option added, until a contract goes out; after that they're locked.
+  const quotesOpen = lead.status === "New Prospect" || lead.status === "Quote Sent";
   const [statusError, setStatusError] = useState("");
   const [confirmingSign, setConfirmingSign] = useState(false);
   const [signing, setSigning] = useState(false);
@@ -1262,7 +1341,7 @@ function LeadEditPanel({
         >
           Mark Contacted Today
         </button>
-        {canBuildQuote && (
+        {canBuildQuote && quotes.length === 0 && (
           <button
             onClick={onBuildQuoteRequested}
             className="border border-ink px-3 py-1.5 font-mono text-[11px] uppercase text-ink hover:bg-canvas"
@@ -1270,12 +1349,13 @@ function LeadEditPanel({
             Build Quote
           </button>
         )}
-        {canEditQuote && (
+        {canBuildQuote && quotesOpen && canAddOption(quotes.length) && (
           <button
-            onClick={onEditQuoteRequested}
+            onClick={() => onAddOption(quotes[quotes.length - 1].id)}
+            title="Quote the same job a different way — another scope, billing or price. Up to three."
             className="border border-ink px-3 py-1.5 font-mono text-[11px] uppercase text-ink hover:bg-canvas"
           >
-            Edit Quote
+            Add Quote Option
           </button>
         )}
         {lead.convertedProjectId && (
@@ -1285,14 +1365,6 @@ function LeadEditPanel({
           >
             Open Project
           </a>
-        )}
-        {canBuildQuote && hasQuote && (
-          <button
-            onClick={() => onDeleteRequested("quote")}
-            className="border border-warning px-3 py-1.5 font-mono text-[11px] uppercase text-warning hover:bg-warning/10"
-          >
-            Delete Quote
-          </button>
         )}
         {canBuildQuote && (
           <button
@@ -1306,6 +1378,52 @@ function LeadEditPanel({
           <span className="ml-auto font-mono text-[10px] text-ink/40">Last contacted {lead.lastContactedDate}</span>
         )}
       </div>
+
+      {canBuildQuote && quotes.length > 0 && (
+        <div className="col-span-2 sm:col-span-4">
+          <label className="mb-1 block text-[10px] uppercase tracking-wide text-ink/60">
+            {quotes.length > 1 ? "Quote Options" : "Quote"}
+          </label>
+          <div className="border border-line bg-surface">
+            {quotes.map((q, i) => {
+              const name = optionName(q.optionLabel, i, quotes.length);
+              const editable = quotesOpen && EDITABLE_QUOTE_STATUSES.includes(q.status);
+              return (
+                <div key={q.id} className="flex flex-wrap items-center gap-3 border-b border-line px-3 py-2 text-[13px] last:border-b-0">
+                  <span className="min-w-[140px] font-medium">{name || "Quote"}</span>
+                  <span className="font-mono tabular-nums">{fmtUsd(q.total)}</span>
+                  <span className="text-ink/60">{BILLING_LABEL[q.billingMethod]}</span>
+                  <span className="border border-line px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-ink/50">{q.status}</span>
+                  <span className="ml-auto flex items-center gap-3">
+                    <a
+                      href={`/api/quotes/${q.id}/pdf`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-mono text-[11px] uppercase text-brand-primary underline underline-offset-2"
+                    >
+                      PDF
+                    </a>
+                    {editable && (
+                      <button
+                        onClick={() => onEditQuote(q.id)}
+                        className="font-mono text-[11px] uppercase text-ink underline underline-offset-2"
+                      >
+                        Edit
+                      </button>
+                    )}
+                    <button
+                      onClick={() => onDeleteRequested("quote", { id: q.id, name: name || "Quote", count: quotes.length })}
+                      className="font-mono text-[11px] uppercase text-warning underline underline-offset-2"
+                    >
+                      Delete
+                    </button>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {canBuildQuote && lead.convertedProjectId && (
         <div className="col-span-2 sm:col-span-4">

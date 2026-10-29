@@ -241,6 +241,30 @@ export async function deleteQuoteOnly(db: Db, leadId: string): Promise<DeleteSum
   return { ...quotes, sowDeleted, leadReset };
 }
 
+/**
+ * Removes one of a lead's quotes. While the lead has other quotes this takes only that one, leaving
+ * the project, the lead and the other options alone; when it is the lead's only quote it is the
+ * same as deleting the quote (the quote-stage project goes with it and the lead is reset).
+ */
+export async function deleteQuoteOption(db: Db, quoteId: string): Promise<DeleteSummary | Failure> {
+  const { data: quote, error } = await db.from("quotes").select("id, lead_id").eq("id", quoteId).maybeSingle();
+  if (error) return { error: error.message };
+  if (!quote) return { error: "Quote not found — it may already have been deleted." };
+
+  const { count, error: countError } = await db
+    .from("quotes")
+    .select("id", { count: "exact", head: true })
+    .eq("lead_id", quote.lead_id)
+    .neq("status", "superseded");
+  if (countError) return { error: countError.message };
+  if ((count ?? 0) <= 1) return deleteQuoteOnly(db, quote.lead_id);
+
+  const removed = await remove(db, "quotes", "id", quoteId);
+  if ("error" in removed) return removed;
+  if (removed.count === 0) return { error: "The quote wasn't deleted — you may not have permission." };
+  return { quotesDeleted: 1, projectsDeleted: [], projectsKept: [], sowDeleted: false, leadReset: false };
+}
+
 export function describeDeletion(subject: string, summary: DeleteSummary): string {
   const parts: string[] = [];
   if (summary.quotesDeleted > 0) parts.push(`removed ${plural(summary.quotesDeleted, "quote", "quotes")}`);

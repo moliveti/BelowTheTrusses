@@ -25,6 +25,7 @@ const styles = StyleSheet.create({
   boldLabel: { fontFamily: "Helvetica-Bold", fontSize: 10, marginBottom: 4 },
   clientNameText: { fontFamily: "Helvetica-Bold", fontSize: 11, marginBottom: 2, textAlign: "right" },
   rightText: { fontSize: 10, textAlign: "right", color: "#333", marginBottom: 1 },
+  siteLabel: { marginTop: 8 },
   companyBlock: { marginBottom: 14 },
   companyLine: { fontSize: 10, marginBottom: 3 },
   title: { fontSize: 16, marginBottom: 4 },
@@ -40,6 +41,18 @@ function fmtUsd(n: number): string {
   return n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 }
 
+function cityLine(city: string | null, state: string | null, zip: string | null): string {
+  return [city, [state, zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+}
+
+/** A general contractor's contract is addressed to the contractor; the homeowner's address is the project site. */
+interface ProjectSite {
+  address: string | null;
+  city: string | null;
+  state: string | null;
+  zip: string | null;
+}
+
 function ContractPdf({
   logo,
   clientName,
@@ -49,6 +62,7 @@ function ContractPdf({
   clientCity,
   clientState,
   clientZip,
+  projectSite,
   projectName,
   doc,
   initialPaymentLine,
@@ -61,6 +75,7 @@ function ContractPdf({
   clientCity: string | null;
   clientState: string | null;
   clientZip: string | null;
+  projectSite?: ProjectSite;
   projectName: string;
   doc: ContractDocument;
   initialPaymentLine: string;
@@ -73,14 +88,26 @@ function ContractPdf({
           <View style={styles.preparedFor}>
             <Text style={styles.boldLabel}>Prepared for:</Text>
             <Text style={styles.clientNameText}>{clientName}</Text>
-            {clientAddress && <Text style={styles.rightText}>{clientAddress}</Text>}
-            {(clientCity || clientState || clientZip) && (
-              <Text style={styles.rightText}>
-                {[clientCity, [clientState, clientZip].filter(Boolean).join(" ")].filter(Boolean).join(", ")}
-              </Text>
+            {projectSite ? (
+              (projectSite.address || projectSite.city || projectSite.state || projectSite.zip) && (
+                <>
+                  <Text style={[styles.boldLabel, styles.siteLabel]}>Project site:</Text>
+                  {projectSite.address && <Text style={styles.rightText}>{projectSite.address}</Text>}
+                  {(projectSite.city || projectSite.state || projectSite.zip) && (
+                    <Text style={styles.rightText}>{cityLine(projectSite.city, projectSite.state, projectSite.zip)}</Text>
+                  )}
+                </>
+              )
+            ) : (
+              <>
+                {clientAddress && <Text style={styles.rightText}>{clientAddress}</Text>}
+                {(clientCity || clientState || clientZip) && (
+                  <Text style={styles.rightText}>{cityLine(clientCity, clientState, clientZip)}</Text>
+                )}
+                {clientPhone && <Text style={styles.rightText}>Tel: {clientPhone}</Text>}
+                {clientEmail && <Text style={styles.rightText}>Email: {clientEmail}</Text>}
+              </>
             )}
-            {clientPhone && <Text style={styles.rightText}>Tel: {clientPhone}</Text>}
-            {clientEmail && <Text style={styles.rightText}>Email: {clientEmail}</Text>}
           </View>
         </View>
 
@@ -151,23 +178,29 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const { data: contract, error } = await supabase
     .from("contracts")
     .select(
-      "id, project_id, template_variant, discount_type, discount_value, pm_hourly_rate, pm_estimated_hours, design_fee_total, payment3_amount, payment4_amount, created_at"
+      "id, project_id, quote_id, template_variant, discount_type, discount_value, pm_hourly_rate, pm_estimated_hours, design_fee_total, payment3_amount, payment4_amount, created_at"
     )
     .eq("id", id)
     .maybeSingle();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!contract) return NextResponse.json({ error: "Contract not found." }, { status: 404 });
 
+  // The scope is the quote the client accepted; older contracts that never recorded one use the project's latest.
+  const quoteQuery = supabase
+    .from("quotes")
+    .select("id, quote_line_items(section, task_name, hours), leads(email, phone, address, city, state, zip)");
+
   const [projectRes, milestonesRes, quoteLineItemsRes] = await Promise.all([
-    supabase.from("projects").select("name, type, state, hourly_rate, furniture_commission_rate, clients(name)").eq("id", contract.project_id).maybeSingle(),
-    supabase.from("milestones").select("name, due_date, amount_due, sequence_order").eq("project_id", contract.project_id).order("sequence_order"),
     supabase
-      .from("quotes")
-      .select("id, quote_line_items(section, task_name, hours), leads(email, phone, address, city, state, zip)")
-      .eq("project_id", contract.project_id)
-      .order("created_at", { ascending: false })
-      .limit(1)
+      .from("projects")
+      .select("name, type, state, hourly_rate, furniture_commission_rate, clients(name, is_general_contractor)")
+      .eq("id", contract.project_id)
       .maybeSingle(),
+    supabase.from("milestones").select("name, due_date, amount_due, sequence_order").eq("project_id", contract.project_id).order("sequence_order"),
+    (contract.quote_id
+      ? quoteQuery.eq("id", contract.quote_id)
+      : quoteQuery.eq("project_id", contract.project_id).order("created_at", { ascending: false }).limit(1)
+    ).maybeSingle(),
   ]);
   if (projectRes.error) return NextResponse.json({ error: projectRes.error.message }, { status: 500 });
   if (!projectRes.data) return NextResponse.json({ error: "Project not found." }, { status: 404 });
@@ -176,12 +209,17 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const client = Array.isArray(project.clients) ? project.clients[0] : project.clients;
   const clientName = client?.name ?? "Client";
   const lead = Array.isArray(quoteLineItemsRes.data?.leads) ? quoteLineItemsRes.data.leads[0] : quoteLineItemsRes.data?.leads;
-  const clientEmail = lead?.email ?? null;
-  const clientPhone = lead?.phone ?? null;
-  const clientAddress = lead?.address ?? null;
-  const clientCity = lead?.city ?? null;
-  const clientState = lead?.state ?? null;
-  const clientZip = lead?.zip ?? null;
+  // The homeowner's contact details aren't the contractor's, so a contractor's contract shows only the site.
+  const isGeneralContractor = client?.is_general_contractor === true;
+  const clientEmail = isGeneralContractor ? null : lead?.email ?? null;
+  const clientPhone = isGeneralContractor ? null : lead?.phone ?? null;
+  const clientAddress = isGeneralContractor ? null : lead?.address ?? null;
+  const clientCity = isGeneralContractor ? null : lead?.city ?? null;
+  const clientState = isGeneralContractor ? null : lead?.state ?? null;
+  const clientZip = isGeneralContractor ? null : lead?.zip ?? null;
+  const projectSite: ProjectSite | undefined = isGeneralContractor
+    ? { address: lead?.address ?? null, city: lead?.city ?? null, state: lead?.state ?? null, zip: lead?.zip ?? null }
+    : undefined;
 
   const scopeLines = clientVisibleLineItems(
     (quoteLineItemsRes.data?.quote_line_items ?? []) as { section: string; task_name: string; hours: number }[]
@@ -247,6 +285,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     clientCity,
     clientState,
     clientZip,
+    ...(projectSite ? { projectSite } : {}),
     projectName: project.name,
     doc,
     initialPaymentLine,

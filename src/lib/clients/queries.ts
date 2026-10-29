@@ -70,16 +70,16 @@ export async function getClientsIndex(): Promise<ClientListItem[]> {
 
 export async function getAllClientOptions(): Promise<ClientOption[]> {
   const supabase = await createClient();
-  const { data, error } = await supabase.from("clients").select("id, name").order("name");
+  const { data, error } = await supabase.from("clients").select("id, name, is_general_contractor").order("name");
   if (error) throw new Error(`clients: ${error.message}`);
-  return data ?? [];
+  return (data ?? []).map((c) => ({ id: c.id, name: c.name, isGeneralContractor: c.is_general_contractor }));
 }
 
 export async function getClientDetail(id: string): Promise<ClientDetail | null> {
   const supabase = await createClient();
   const { data: client, error } = await supabase
     .from("clients")
-    .select("id, name, email, phone, address, city, state, zip")
+    .select("id, name, email, phone, address, city, state, zip, is_general_contractor")
     .eq("id", id)
     .maybeSingle();
   if (error) throw new Error(`clients: ${error.message}`);
@@ -95,6 +95,7 @@ export async function getClientDetail(id: string): Promise<ClientDetail | null> 
     city: client.city,
     state: client.state,
     zip: client.zip,
+    isGeneralContractor: client.is_general_contractor,
     projects,
   };
 }

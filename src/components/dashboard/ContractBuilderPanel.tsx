@@ -48,8 +48,10 @@ export function ContractBuilderPanel({
   const [templateVariant, setTemplateVariant] = useState<(typeof TYPES)[number]>(
     (project.type as (typeof TYPES)[number]) || "Residential"
   );
+  // A quote billed by the hour (with or without a cap) starts the contract as Hourly.
+  const quoteIsHourly = quote !== null && quote.billingMethod !== "Fixed Fee";
   const [billingMethod, setBillingMethod] = useState<(typeof BILLING_METHODS)[number]>(
-    (project.billingMethod as (typeof BILLING_METHODS)[number]) || "Fixed Fee"
+    quoteIsHourly ? "Hourly" : (project.billingMethod as (typeof BILLING_METHODS)[number]) || "Fixed Fee"
   );
   const [designFeeTotal, setDesignFeeTotal] = useState(quote ? String(quote.total) : "");
   const [discountType, setDiscountType] = useState<"" | "percent" | "fixed">(quote?.discountType ?? "");
@@ -196,7 +198,7 @@ export function ContractBuilderPanel({
 
     // The contract already exists, so a failed pipeline sync shouldn't fail the
     // submit and invite a duplicate contract on retry.
-    await markContractSent(supabase, project.id);
+    await markContractSent(supabase, project.id, quote?.id ?? null);
 
     setSaving(false);
     onCreated(contract.id);
@@ -216,6 +218,14 @@ export function ContractBuilderPanel({
         </div>
 
         <form onSubmit={submit} className="space-y-4">
+          {quote && quoteIsHourly && (
+            <div className="border border-warning bg-warning/5 p-3 text-xs text-ink/80">
+              This quote is billed {quote.billingMethod === "Hourly with Cap" ? "hourly with a cap" : "hourly"}. Contract terms for hourly
+              billing aren&apos;t built yet, so the contract below uses the standard staged payment schedule. Review the payments, or wait for
+              the hourly contract terms before sending it.
+            </div>
+          )}
+
           <div className="max-w-md">
             <label className="mb-1 block text-[10px] uppercase tracking-wide text-ink/60">Project Name</label>
             <input

@@ -13,7 +13,7 @@ import { getClientsIndex, getAllClientOptions } from "@/lib/clients/queries";
 import { getAllPaymentSchedule } from "@/lib/payments/queries";
 import { getLeads } from "@/lib/leads/queries";
 import { getMilestoneTemplates } from "@/lib/milestoneTemplates/queries";
-import { getSelectionCatalog, getLatestQuotesByLead } from "@/lib/quotes/queries";
+import { getSelectionCatalog, getQuotesByLead } from "@/lib/quotes/queries";
 import { getTeamMembers } from "@/lib/admin/queries";
 import { getActiveRecommendations, getWeeklyExtras } from "@/lib/intelligence/queries";
 import { getBackupHistory, getCurrentCycleStatus } from "@/lib/backup/queries";
@@ -47,7 +47,7 @@ export default async function HomePage() {
     leads,
     milestoneTemplates,
     selectionCatalog,
-    latestQuotesByLeadId,
+    quotesByLeadId,
     team,
     opportunities,
     marketIntelLeads,
@@ -66,7 +66,7 @@ export default async function HomePage() {
     getLeads(),
     getMilestoneTemplates(),
     getSelectionCatalog(),
-    role === "owner" ? getLatestQuotesByLead() : Promise.resolve({}),
+    role === "owner" ? getQuotesByLead() : Promise.resolve({}),
     role === "owner" ? getTeamMembers() : Promise.resolve([]),
     getOpportunities(),
     getMarketIntelLeads(),
@@ -94,7 +94,7 @@ export default async function HomePage() {
       leads={leads}
       milestoneTemplates={milestoneTemplates}
       selectionCatalog={selectionCatalog}
-      latestQuotesByLeadId={latestQuotesByLeadId}
+      quotesByLeadId={quotesByLeadId}
       role={role}
       team={team}
       recommendations={recommendations}

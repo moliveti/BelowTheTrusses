@@ -28,6 +28,7 @@ export function ClientPicker({
   }, [clients, value.name]);
 
   const matched = value.id !== null;
+  const isGeneralContractor = matched && clients.find((c) => c.id === value.id)?.isGeneralContractor === true;
 
   return (
     <div className="relative">
@@ -58,13 +59,18 @@ export function ClientPicker({
               className="block w-full border-b border-line px-2 py-1.5 text-left text-xs last:border-b-0 hover:bg-canvas"
             >
               {c.name}
+              {c.isGeneralContractor && (
+                <span className="ml-2 font-mono text-[9px] uppercase text-brand-accent">General contractor</span>
+              )}
             </button>
           ))}
         </div>
       )}
       <p className={`mt-1 text-[10.5px] ${matched ? "text-positive" : "text-ink/40"}`}>
         {matched
-          ? "Matches existing client"
+          ? isGeneralContractor
+            ? "General contractor — the quote is addressed to them, with the homeowner's address as the site"
+            : "Matches existing client"
           : value.name.trim()
             ? "No match — a new client will be created"
             : "Type a client name"}

@@ -14,6 +14,8 @@ export interface ClientListItem {
 export interface ClientOption {
   id: string;
   name: string;
+  /** A general contractor who refers and pays for homeowners' projects; quotes to them are addressed to the contractor. */
+  isGeneralContractor?: boolean;
 }
 
 export interface ClientDetail {
@@ -25,5 +27,6 @@ export interface ClientDetail {
   city: string | null;
   state: string | null;
   zip: string | null;
+  isGeneralContractor: boolean;
   projects: ProjectListItem[];
 }

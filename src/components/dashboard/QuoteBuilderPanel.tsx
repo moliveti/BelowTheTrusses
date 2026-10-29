@@ -11,6 +11,8 @@ import { QUOTE_TASK_CATALOG, SCOPE_TO_SELECTION_CATEGORIES } from "@/lib/scope";
 import { EDITABLE_QUOTE_STATUSES, mergeLineItems, type DraftLineItem } from "@/lib/quotes/edit";
 import { INTERNAL_SECTIONS } from "@/lib/quotes/pdfScope";
 import { loadQuoteForEdit, type ExistingQuote } from "@/lib/quotes/editLoader";
+import { BILLING_LABEL, QUOTE_BILLING, quoteTotalLabel, validateQuoteBilling, type QuoteBilling } from "@/lib/quotes/billing";
+import { MAX_QUOTE_OPTIONS } from "@/lib/quotes/options";
 import { toIsoDate } from "@/lib/hours/dates";
 import { isValidBudgetRange, isValidEmail, isValidPhone } from "@/lib/validation";
 import { US_STATES } from "@/lib/usStates";
@@ -43,26 +45,35 @@ interface QuotePanelProps {
   onCreated: (result: { lead: Lead; projectId: string; quoteId: string; total: number }) => void;
 }
 
-/** Builds a new quote, or -- given `editQuoteId` -- reopens a saved one pre-filled with its hours, rates, selections and terms. */
-export function QuoteBuilderPanel({ editQuoteId, ...props }: QuotePanelProps & { editQuoteId?: string }) {
-  const [existing, setExisting] = useState<ExistingQuote | null>(null);
+/**
+ * Builds a new quote; given `editQuoteId`, reopens a saved one pre-filled with its hours, rates,
+ * selections and terms; given `optionFromQuoteId`, adds another quote option to the same lead and
+ * project, starting from a copy of that quote.
+ */
+export function QuoteBuilderPanel({
+  editQuoteId,
+  optionFromQuoteId,
+  ...props
+}: QuotePanelProps & { editQuoteId?: string; optionFromQuoteId?: string }) {
+  const sourceQuoteId = editQuoteId ?? optionFromQuoteId;
+  const [loaded, setLoaded] = useState<ExistingQuote | null>(null);
   const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
-    if (!editQuoteId) return;
+    if (!sourceQuoteId) return;
     let cancelled = false;
-    loadQuoteForEdit(createClient(), editQuoteId).then((result) => {
+    loadQuoteForEdit(createClient(), sourceQuoteId).then((result) => {
       if (cancelled) return;
       if ("error" in result) setLoadError(result.error);
-      else setExisting(result);
+      else setLoaded(result);
     });
     return () => {
       cancelled = true;
     };
-  }, [editQuoteId]);
+  }, [sourceQuoteId]);
 
-  if (!editQuoteId) return <QuoteForm {...props} />;
-  if (existing) return <QuoteForm {...props} existing={existing} />;
+  if (!sourceQuoteId) return <QuoteForm {...props} />;
+  if (loaded) return editQuoteId ? <QuoteForm {...props} existing={loaded} /> : <QuoteForm {...props} optionFrom={loaded} />;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4" onClick={props.onClose}>
@@ -88,9 +99,13 @@ function QuoteForm({
   referralSources,
   clients,
   existing,
+  optionFrom,
   onClose,
   onCreated,
-}: QuotePanelProps & { existing?: ExistingQuote }) {
+}: QuotePanelProps & { existing?: ExistingQuote; optionFrom?: ExistingQuote }) {
+  // Editing reopens `existing`; adding an option starts from a copy of `optionFrom` and
+  // saves a new quote on the same lead and project. Either way the client and project are fixed.
+  const template = existing ?? optionFrom;
   // Standalone intake fields -- only used and shown when there's no lead
   // yet (e.g. a client calling in directly rather than coming from the
   // Leads pipeline). When a lead is passed, its own data is used as-is.
@@ -110,18 +125,43 @@ function QuoteForm({
   const [referralSourceName, setReferralSourceName] = useState<string | null>(lead?.referralSourceName ?? null);
   const [localReferralSources, setLocalReferralSources] = useState<ReferralSource[]>([]);
 
-  const [projectType, setProjectType] = useState<QuoteType>(asQuoteType(existing?.projectType ?? lead?.projectType));
+  const [projectType, setProjectType] = useState<QuoteType>(asQuoteType(template?.projectType ?? lead?.projectType));
   const [lineItems, setLineItems] = useState<DraftLineItem[]>(() =>
-    mergeLineItems(QUOTE_TASK_CATALOG, existing?.lineItems ?? [], FINISH_SELECTIONS_TASK)
+    mergeLineItems(QUOTE_TASK_CATALOG, template?.lineItems ?? [], FINISH_SELECTIONS_TASK)
   );
-  const [selectionQty, setSelectionQty] = useState<Record<string, string>>(existing?.selectionQty ?? {});
-  const [includePm, setIncludePm] = useState(existing?.includePm ?? false);
-  const [pmHourlyRate, setPmHourlyRate] = useState(existing?.pmHourlyRate ?? "200");
-  const [pmEstimatedHours, setPmEstimatedHours] = useState(existing?.pmEstimatedHours ?? "");
-  const [discountType, setDiscountType] = useState<"" | "percent" | "fixed">(existing?.discountType ?? "");
-  const [discountValue, setDiscountValue] = useState(existing?.discountValue ?? "");
+  const [selectionQty, setSelectionQty] = useState<Record<string, string>>(template?.selectionQty ?? {});
+  const [includePm, setIncludePm] = useState(template?.includePm ?? false);
+  const [pmHourlyRate, setPmHourlyRate] = useState(template?.pmHourlyRate ?? "200");
+  const [pmEstimatedHours, setPmEstimatedHours] = useState(template?.pmEstimatedHours ?? "");
+  const [discountType, setDiscountType] = useState<"" | "percent" | "fixed">(template?.discountType ?? "");
+  const [discountValue, setDiscountValue] = useState(template?.discountValue ?? "");
+  const [billingMethod, setBillingMethod] = useState<QuoteBilling>(template?.billingMethod ?? "Fixed Fee");
+  const [feeCap, setFeeCap] = useState(template?.feeCap ?? "");
+  // A new option is named by its scope; an edited one keeps its name. Blank shows as Option A/B/C.
+  const [optionLabel, setOptionLabel] = useState(existing?.optionLabel ?? "");
+  const [startFrom, setStartFrom] = useState<"copy" | "blank">("copy");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+
+  // Billing choices apply to residential quotes; furniture keeps its own terms.
+  const effectiveBilling: QuoteBilling = projectType === "Residential" ? billingMethod : "Fixed Fee";
+  const showOptionLabel = Boolean(optionFrom) || (existing !== undefined && existing.siblingCount > 1);
+  const clientIsGeneralContractor = template
+    ? template.clientIsGeneralContractor
+    : clients.find((c) => c.id === client.id)?.isGeneralContractor === true;
+
+  /** Adding an option can reuse the quote it was started from, or begin with an empty scope. */
+  function chooseStart(choice: "copy" | "blank") {
+    setStartFrom(choice);
+    const source = choice === "copy" ? optionFrom : undefined;
+    setLineItems(mergeLineItems(QUOTE_TASK_CATALOG, source?.lineItems ?? [], FINISH_SELECTIONS_TASK));
+    setSelectionQty(source?.selectionQty ?? {});
+    setIncludePm(source?.includePm ?? false);
+    setPmHourlyRate(source?.pmHourlyRate ?? "200");
+    setPmEstimatedHours(source?.pmEstimatedHours ?? "");
+    setDiscountType(source?.discountType ?? "");
+    setDiscountValue(source?.discountValue ?? "");
+  }
 
   const finishSelectionsRate = QUOTE_TASK_CATALOG.find((t) => t.taskName === FINISH_SELECTIONS_TASK)!.rate;
 
@@ -233,6 +273,9 @@ function QuoteForm({
         pm_estimated_hours: includePm ? Number(pmEstimatedHours || 0) : null,
         subtotal,
         total,
+        billing_method: effectiveBilling,
+        fee_cap: effectiveBilling === "Hourly with Cap" ? Number(feeCap) : null,
+        option_label: optionLabel.trim() || null,
       })
       .eq("id", saved.quoteId)
       .in("status", EDITABLE_QUOTE_STATUSES)
@@ -273,12 +316,76 @@ function QuoteForm({
     onCreated({ lead: lead!, projectId: saved.projectId, quoteId: saved.quoteId, total });
   }
 
+  // Adds another quote for the same lead and project (a different scope for the same job).
+  async function createOption(source: ExistingQuote) {
+    const supabase = createClient();
+
+    const { count, error: countError } = await supabase
+      .from("quotes")
+      .select("id", { count: "exact", head: true })
+      .eq("lead_id", source.leadId)
+      .neq("status", "superseded");
+    if (countError) return setError(countError.message);
+    if ((count ?? 0) >= MAX_QUOTE_OPTIONS) {
+      return setError(`A lead can have at most ${MAX_QUOTE_OPTIONS} quotes. Delete one before adding another.`);
+    }
+
+    const { data: quote, error: quoteError } = await supabase
+      .from("quotes")
+      .insert({
+        lead_id: source.leadId,
+        project_id: source.projectId,
+        project_type: source.projectType,
+        status: "draft",
+        discount_type: discountType || null,
+        discount_value: discountType ? Number(discountValue || 0) : null,
+        pm_hourly_rate: includePm ? Number(pmHourlyRate || 0) : null,
+        pm_estimated_hours: includePm ? Number(pmEstimatedHours || 0) : null,
+        subtotal,
+        total,
+        billing_method: effectiveBilling,
+        fee_cap: effectiveBilling === "Hourly with Cap" ? Number(feeCap) : null,
+        option_label: optionLabel.trim() || null,
+      })
+      .select("id")
+      .single();
+    if (quoteError) return setError(quoteError.message);
+
+    // The quote exists before its lines do, so take it back if they can't be saved.
+    const lineRows = buildLineRows(quote.id);
+    if (lineRows.length > 0) {
+      const { error: insertError } = await supabase.from("quote_line_items").insert(lineRows);
+      if (insertError) {
+        await supabase.from("quotes").delete().eq("id", quote.id);
+        return setError(insertError.message);
+      }
+    }
+    const selectionRows = buildSelectionRows(quote.id);
+    if (selectionRows.length > 0) {
+      const { error: insertError } = await supabase.from("quote_selections").insert(selectionRows);
+      if (insertError) {
+        await supabase.from("quotes").delete().eq("id", quote.id);
+        return setError(insertError.message);
+      }
+    }
+
+    onCreated({ lead: lead!, projectId: source.projectId, quoteId: quote.id, total });
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
+    const billingProblem = validateQuoteBilling(effectiveBilling, feeCap);
+    if (billingProblem) return setError(billingProblem);
     if (existing) {
       setSaving(true);
       await saveEdit(existing);
+      setSaving(false);
+      return;
+    }
+    if (optionFrom) {
+      setSaving(true);
+      await createOption(optionFrom);
       setSaving(false);
       return;
     }
@@ -409,19 +516,29 @@ function QuoteForm({
         pm_estimated_hours: includePm ? Number(pmEstimatedHours || 0) : null,
         subtotal,
         total,
+        billing_method: effectiveBilling,
+        fee_cap: effectiveBilling === "Hourly with Cap" ? Number(feeCap) : null,
       })
       .select("id")
       .single();
     if (quoteError) {
+      await supabase.from("projects").delete().eq("id", project.id);
       setSaving(false);
       setError(quoteError.message);
       return;
     }
 
+    // The project and quote exist before their lines do, so take both back if the lines can't be saved.
+    const discardNewQuote = async () => {
+      await supabase.from("quotes").delete().eq("id", quote.id);
+      await supabase.from("projects").delete().eq("id", project.id);
+    };
+
     const rows = buildLineRows(quote.id);
     if (rows.length > 0) {
       const { error: lineItemsError } = await supabase.from("quote_line_items").insert(rows);
       if (lineItemsError) {
+        await discardNewQuote();
         setSaving(false);
         setError(lineItemsError.message);
         return;
@@ -432,6 +549,7 @@ function QuoteForm({
     if (selectionRows.length > 0) {
       const { error: selectionsError } = await supabase.from("quote_selections").insert(selectionRows);
       if (selectionsError) {
+        await discardNewQuote();
         setSaving(false);
         setError(selectionsError.message);
         return;
@@ -475,7 +593,7 @@ function QuoteForm({
       >
         <div className="mb-4 flex items-baseline justify-between border-b-[1.5px] border-ink pb-2">
           <h3 className="text-base text-ink">
-            {existing ? "Edit Quote" : "Build Quote"}
+            {existing ? "Edit Quote" : optionFrom ? "Add Quote Option" : "Build Quote"}
             {lead ? ` — ${lead.name}` : ""}
           </h3>
           <button onClick={onClose} className="font-mono text-xs uppercase text-ink/50 underline underline-offset-2">
@@ -484,6 +602,24 @@ function QuoteForm({
         </div>
 
         <form onSubmit={submit} className="space-y-5">
+          {optionFrom && (
+            <div className="border border-brand-accent bg-brand-accent/5 p-3 text-xs text-ink/80">
+              <p className="mb-2">
+                A second (or third) quote for the same job — same client and project, its own scope, billing and total. The client
+                chooses one; the others are set aside when the contract is made.
+              </p>
+              <label className="mb-1 block text-[10px] uppercase tracking-wide text-ink/60">Start from</label>
+              <select
+                value={startFrom}
+                onChange={(e) => chooseStart(e.target.value as "copy" | "blank")}
+                className="border border-line px-2 py-1.5 text-xs"
+              >
+                <option value="copy">A copy of the quote I opened this from</option>
+                <option value="blank">A blank quote</option>
+              </select>
+            </div>
+          )}
+
           {!lead && (
             <div className="border border-line bg-canvas p-3">
               <p className="mb-2 font-mono text-[10px] uppercase tracking-wide text-ink/60">
@@ -557,28 +693,52 @@ function QuoteForm({
           )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {existing ? (
+            {template ? (
               <div>
                 <label className="mb-1 block text-[10px] uppercase tracking-wide text-ink/60">Client</label>
-                <div className="w-full border border-line bg-canvas px-2 py-1.5 text-xs text-ink/70">{existing.clientName}</div>
+                <div className="w-full border border-line bg-canvas px-2 py-1.5 text-xs text-ink/70">{template.clientName}</div>
+                {clientIsGeneralContractor && (
+                  <p className="mt-1 text-[10.5px] text-positive">
+                    General contractor — the quote is addressed to them, with the homeowner&apos;s address as the site
+                  </p>
+                )}
               </div>
             ) : (
               <ClientPicker clients={clients} value={client} onChange={setClient} />
             )}
-            <div>
-              <label className="mb-1 block text-[10px] uppercase tracking-wide text-ink/60">Project Name</label>
-              <input
-                value={projectName}
-                onChange={(e) => setProjectName(e.target.value)}
-                placeholder={existing?.projectName ?? lead?.name ?? (name.trim() || "e.g. Smith Kitchen Remodel")}
-                className="w-full border border-line px-2 py-1.5 text-xs"
-              />
-              <p className="mt-1 text-[10px] text-ink/50">
-                {existing ? "Changing this renames the project." : "Leave blank to use the contact name. You can rename it later."}
-              </p>
-            </div>
+            {optionFrom ? (
+              <div>
+                <label className="mb-1 block text-[10px] uppercase tracking-wide text-ink/60">Project</label>
+                <div className="w-full border border-line bg-canvas px-2 py-1.5 text-xs text-ink/70">{optionFrom.projectName}</div>
+              </div>
+            ) : (
+              <div>
+                <label className="mb-1 block text-[10px] uppercase tracking-wide text-ink/60">Project Name</label>
+                <input
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                  placeholder={existing?.projectName ?? lead?.name ?? (name.trim() || "e.g. Smith Kitchen Remodel")}
+                  className="w-full border border-line px-2 py-1.5 text-xs"
+                />
+                <p className="mt-1 text-[10px] text-ink/50">
+                  {existing ? "Changing this renames the project." : "Leave blank to use the contact name. You can rename it later."}
+                </p>
+              </div>
+            )}
+            {showOptionLabel && (
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-[10px] uppercase tracking-wide text-ink/60">Option Name</label>
+                <input
+                  value={optionLabel}
+                  onChange={(e) => setOptionLabel(e.target.value)}
+                  placeholder="e.g. Kitchen only — blank shows as Option A / B / C"
+                  className="w-full border border-line px-2 py-1.5 text-xs"
+                />
+              </div>
+            )}
           </div>
 
+          {!optionFrom && (
           <div>
             <label className="mb-1 block text-[10px] uppercase tracking-wide text-ink/60">Project Type</label>
             <div className="flex gap-1">
@@ -596,6 +756,7 @@ function QuoteForm({
               ))}
             </div>
           </div>
+          )}
 
           <div>
             <label className="mb-1.5 block text-[10px] uppercase tracking-wide text-ink/60">
@@ -728,6 +889,45 @@ function QuoteForm({
             )}
           </div>
 
+          {projectType === "Residential" && (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-[10px] uppercase tracking-wide text-ink/60">Billing</label>
+                <select
+                  value={billingMethod}
+                  onChange={(e) => setBillingMethod(e.target.value as QuoteBilling)}
+                  className="w-full border border-line px-2 py-1.5 text-xs"
+                >
+                  {QUOTE_BILLING.map((b) => (
+                    <option key={b} value={b}>
+                      {BILLING_LABEL[b]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {billingMethod === "Hourly with Cap" && (
+                <div>
+                  <label className="mb-1 block text-[10px] uppercase tracking-wide text-ink/60">Not to Exceed ($)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={feeCap}
+                    onChange={(e) => setFeeCap(e.target.value)}
+                    className="w-full border border-line px-2 py-1.5 text-xs"
+                  />
+                </div>
+              )}
+              {billingMethod !== "Fixed Fee" && (
+                <p className="col-span-2 self-end text-[11px] text-ink/50">
+                  Billed monthly by the hour at the rates above, so the total here is an estimate.
+                  {billingMethod === "Hourly with Cap" && Number(feeCap) > 0 && total > Number(feeCap) && (
+                    <span className="text-warning"> The cap is below the estimated total.</span>
+                  )}
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="border-t-[1.5px] border-ink pt-3 text-sm">
             <div className="flex justify-between text-ink/70">
               <span>Subtotal</span>
@@ -746,7 +946,7 @@ function QuoteForm({
               </div>
             )}
             <div className="mt-1 flex justify-between border-t border-line pt-1 text-base font-medium text-ink">
-              <span>Total</span>
+              <span>{quoteTotalLabel(effectiveBilling)}</span>
               <span className="font-mono tabular-nums">{fmtUsd(total)}</span>
             </div>
           </div>
@@ -757,7 +957,7 @@ function QuoteForm({
               disabled={saving}
               className="bg-brand-primary px-4 py-1.5 text-xs text-white transition hover:bg-brand-primary/90 disabled:opacity-50"
             >
-              {saving ? (existing ? "Saving…" : "Creating…") : existing ? "Save Changes" : "Create Quote"}
+              {saving ? (existing ? "Saving…" : "Creating…") : existing ? "Save Changes" : optionFrom ? "Create Option" : "Create Quote"}
             </button>
             {error && <span className="text-xs text-warning">{error}</span>}
           </div>

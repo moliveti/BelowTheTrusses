@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { fmtUsd } from "@/lib/dashboard/format";
+import { optionName } from "@/lib/quotes/options";
 
 interface DocumentRecord {
   id: string;
@@ -23,33 +24,41 @@ function fmtWhen(iso: string): string {
 /** Every quote and contract PDF generated for a project, newest first, each opening the file as it was saved. */
 export function DocumentsList({ projectId }: { projectId: string }) {
   const [records, setRecords] = useState<DocumentRecord[] | null>(null);
+  // Names for the project's quotes when it was quoted more than one way ("Kitchen only", "Option B").
+  const [quoteNames, setQuoteNames] = useState<Map<string, string>>(new Map());
   const [error, setError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
-    createClient()
-      .from("generated_documents")
-      .select("id, kind, version, total, created_at, quote_id, contract_id")
-      .eq("project_id", projectId)
-      .order("created_at", { ascending: false })
-      .then(({ data, error: loadError }) => {
-        if (cancelled) return;
-        if (loadError) {
-          setError(loadError.message);
-          return;
-        }
-        setRecords(
-          (data ?? []).map((r) => ({
-            id: r.id,
-            kind: r.kind,
-            version: r.version,
-            total: r.total,
-            createdAt: r.created_at,
-            quoteId: r.quote_id,
-            contractId: r.contract_id,
-          }))
-        );
-      });
+    const db = createClient();
+    Promise.all([
+      db
+        .from("generated_documents")
+        .select("id, kind, version, total, created_at, quote_id, contract_id")
+        .eq("project_id", projectId)
+        .order("created_at", { ascending: false }),
+      db.from("quotes").select("id, option_label").eq("project_id", projectId).order("created_at", { ascending: true }),
+    ]).then(([docs, quotes]) => {
+      if (cancelled) return;
+      const loadError = docs.error ?? quotes.error;
+      if (loadError) {
+        setError(loadError.message);
+        return;
+      }
+      const all = quotes.data ?? [];
+      setQuoteNames(new Map(all.map((q, i) => [q.id, optionName(q.option_label, i, all.length)])));
+      setRecords(
+        (docs.data ?? []).map((r) => ({
+          id: r.id,
+          kind: r.kind,
+          version: r.version,
+          total: r.total,
+          createdAt: r.created_at,
+          quoteId: r.quote_id,
+          contractId: r.contract_id,
+        }))
+      );
+    });
     return () => {
       cancelled = true;
     };
@@ -65,9 +74,11 @@ export function DocumentsList({ projectId }: { projectId: string }) {
     );
   }
 
-  const latestIdByKind = new Map<string, string>();
+  // Each quote (and each contract) has its own version history, so "Latest" is per document.
+  const documentKey = (r: DocumentRecord) => `${r.kind}:${r.quoteId ?? r.contractId ?? ""}`;
+  const latestIdByDocument = new Map<string, string>();
   for (const r of records) {
-    if (!latestIdByKind.has(r.kind)) latestIdByKind.set(r.kind, r.id);
+    if (!latestIdByDocument.has(documentKey(r))) latestIdByDocument.set(documentKey(r), r.id);
   }
 
   return (
@@ -83,7 +94,8 @@ export function DocumentsList({ projectId }: { projectId: string }) {
         </thead>
         <tbody>
           {records.map((r) => {
-            const isLatest = latestIdByKind.get(r.kind) === r.id;
+            const isLatest = latestIdByDocument.get(documentKey(r)) === r.id;
+            const quoteName = r.kind === "quote" && r.quoteId ? quoteNames.get(r.quoteId) : "";
             const regenerateHref =
               r.kind === "quote" && r.quoteId
                 ? `/api/quotes/${r.quoteId}/pdf?new=1`
@@ -93,7 +105,8 @@ export function DocumentsList({ projectId }: { projectId: string }) {
             return (
               <tr key={r.id} className="border-b border-line last:border-b-0">
                 <td className="px-3 py-2">
-                  {KIND_LABEL[r.kind]} — version {r.version}
+                  {KIND_LABEL[r.kind]}
+                  {quoteName ? ` (${quoteName})` : ""} — version {r.version}
                   {isLatest && <span className="ml-2 font-mono text-[10px] uppercase text-positive">Latest</span>}
                 </td>
                 <td className="px-3 py-2 text-ink/70">{fmtWhen(r.createdAt)}</td>

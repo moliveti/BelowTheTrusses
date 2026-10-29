@@ -1,3 +1,5 @@
+import type { QuoteBilling } from "./billing";
+
 export interface QuoteLineItem {
   id: string;
   section: string;
@@ -30,15 +32,22 @@ export interface Quote {
   subtotal: number;
   total: number;
   pdfStoragePath: string | null;
+  billingMethod: QuoteBilling;
+  feeCap: number | null;
+  optionLabel: string | null;
   createdAt: string;
   lineItems: QuoteLineItem[];
   selections: QuoteSelection[];
 }
 
-/** A lead's most recent quote -- enough to link its PDF and show what was quoted. */
-export interface LatestQuote {
+/** One of a lead's quotes -- enough to list it, link its PDF and show what was quoted. */
+export interface QuoteSummary {
   id: string;
   total: number;
+  status: Quote["status"];
+  optionLabel: string | null;
+  billingMethod: QuoteBilling;
+  createdAt: string;
 }
 
 export interface SelectionCatalogItem {

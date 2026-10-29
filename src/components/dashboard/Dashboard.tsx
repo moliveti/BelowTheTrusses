@@ -7,7 +7,7 @@ import type { Assignment, ProjectOption, SubcontractorOption, SubcontractorRates
 import type { ProjectListItem } from "@/lib/projects/types";
 import type { Lead } from "@/lib/leads/types";
 import type { MilestoneTemplateGroup } from "@/lib/milestoneTemplates/types";
-import type { LatestQuote, SelectionCatalogItem } from "@/lib/quotes/types";
+import type { QuoteSummary, SelectionCatalogItem } from "@/lib/quotes/types";
 import { summarizePendingQuotes } from "@/lib/quotes/pipeline";
 import type { ClientListItem, ClientOption } from "@/lib/clients/types";
 import type { PaymentRow } from "@/lib/payments/types";
@@ -53,7 +53,7 @@ export function Dashboard({
   leads,
   milestoneTemplates,
   selectionCatalog,
-  latestQuotesByLeadId,
+  quotesByLeadId,
   role,
   team,
   recommendations,
@@ -74,7 +74,7 @@ export function Dashboard({
   leads: Lead[];
   milestoneTemplates: MilestoneTemplateGroup[];
   selectionCatalog: SelectionCatalogItem[];
-  latestQuotesByLeadId: Record<string, LatestQuote>;
+  quotesByLeadId: Record<string, QuoteSummary[]>;
   role: Role | null;
   team: TeamMember[];
   recommendations: RecommendationRow[];
@@ -118,8 +118,8 @@ export function Dashboard({
   );
 
   const pendingQuotes = useMemo(
-    () => (canBuildQuotes(role) ? summarizePendingQuotes(leads, latestQuotesByLeadId) : null),
-    [role, leads, latestQuotesByLeadId]
+    () => (canBuildQuotes(role) ? summarizePendingQuotes(leads, quotesByLeadId) : null),
+    [role, leads, quotesByLeadId]
   );
 
   const monthStats = useMemo(() => {
@@ -182,7 +182,7 @@ export function Dashboard({
           milestoneTemplates={milestoneTemplates}
           selectionCatalog={selectionCatalog}
           clients={clientOptions}
-          latestQuotesByLeadId={latestQuotesByLeadId}
+          quotesByLeadId={quotesByLeadId}
           role={role}
         />
       )}
