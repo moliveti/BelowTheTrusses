@@ -282,7 +282,6 @@ function makeProject(overrides: Partial<ProjectListItem>): ProjectListItem {
     plannedRevenue: 10000,
     amountPaid: 0,
     outstandingBalance: 10000,
-    scopeBreakdown: [],
     ...overrides,
   };
 }

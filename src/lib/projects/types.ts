@@ -11,14 +11,6 @@ export interface ProjectListItem {
   plannedRevenue: number | null;
   amountPaid: number;
   outstandingBalance: number;
-  scopeBreakdown: { name: string; percent: number }[];
-}
-
-export interface ScopeTagPercent {
-  id: string;
-  name: string;
-  /** Share of the project's total contract value, 0-1. Should sum to 1 across a project's tags. */
-  percentOfRevenue: number | null;
 }
 
 export interface MilestoneRow {
@@ -67,7 +59,6 @@ export interface ProjectDetail {
   startDate: string | null;
   targetCompletionDate: string | null;
   actualCompletionDate: string | null;
-  scopeTags: ScopeTagPercent[];
   milestones: MilestoneRow[];
   hoursByPerson: ProjectHourRow[];
   totalCollected: number;
