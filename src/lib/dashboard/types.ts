@@ -3,6 +3,7 @@ export type ProjectType = "Residential" | "Commercial" | "Furniture";
 export interface RevenueRow {
   year: number;
   month: number; // 1-12
+  day: number; // 1-31, so pace can compare the same point in time across years
   type: ProjectType;
   amount: number;
   referralSourceId: string | null;

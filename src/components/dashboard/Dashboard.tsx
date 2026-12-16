@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import type { DashboardData, RevenueMode } from "@/lib/dashboard/types";
+import type { CarryOver } from "@/lib/dashboard/carryover";
 import type { Assignment, ProjectOption, SubcontractorOption, SubcontractorRates, TimeEntry } from "@/lib/hours/types";
 import type { ProjectListItem } from "@/lib/projects/types";
 import type { Lead } from "@/lib/leads/types";
@@ -19,6 +20,7 @@ import type { Signal } from "@/lib/intelligence/types";
 import type { BackupRow, CurrentCycleStatus } from "@/lib/backup/queries";
 import type { GovernmentOpportunity, MarketIntelLead, MarketIntelRun } from "@/lib/government/types";
 import { yearTotal, yoyDeltaPct, referralTotals } from "@/lib/dashboard/aggregate";
+import { upcomingRows } from "@/lib/dashboard/pace";
 import { FinancialDashboardTab } from "./FinancialDashboardTab";
 import { AIAnalyticsTab } from "./AIAnalyticsTab";
 import { ReferralsTab } from "./ReferralsTab";
@@ -44,6 +46,7 @@ interface ContractedWorkData {
 
 export function Dashboard({
   data,
+  carryOver,
   userEmail,
   contractedWork,
   projects,
@@ -65,6 +68,7 @@ export function Dashboard({
   marketIntelRun,
 }: {
   data: DashboardData;
+  carryOver: CarryOver;
   userEmail: string | undefined;
   contractedWork: ContractedWorkData;
   projects: ProjectListItem[];
@@ -89,15 +93,18 @@ export function Dashboard({
   const tabParam = searchParams.get("tab");
   const tab: Tab = (TAB_KEYS as string[]).includes(tabParam ?? "") ? (tabParam as Tab) : "financial";
 
-  const [mode, setMode] = useState<RevenueMode>("revenue");
-  const rows = useMemo(
-    () => (mode === "revenue" ? data.collected : [...data.collected, ...data.forecast]),
-    [mode, data]
-  );
-
   const now = new Date();
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth() + 1;
+  const today = `${currentYear}-${String(currentMonth).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+
+  const [mode, setMode] = useState<RevenueMode>("revenue");
+  // The forecast is what is still ahead: payments already past due are shown separately as
+  // late (they will either come in or move to a later year), not as forecast in months that are over.
+  const rows = useMemo(
+    () => (mode === "revenue" ? data.collected : [...data.collected, ...upcomingRows(data.forecast, today)]),
+    [mode, data, today]
+  );
 
   // Quote amounts are owner-only (Amy + Mariano); anyone else gets null and keeps the Business Mix widget.
   // Starting a commercial project is owner-only (Amy + Mariano); clients that already
@@ -156,8 +163,10 @@ export function Dashboard({
           forecastRows={data.forecast}
           mode={mode}
           onModeChange={setMode}
+          today={today}
           currentYear={currentYear}
           currentMonth={currentMonth}
+          carryOver={carryOver}
           pendingQuotes={pendingQuotes}
         />
       )}

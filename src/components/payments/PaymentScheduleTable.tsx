@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import type { PaymentRow } from "@/lib/payments/types";
-import { fmtUsd } from "@/lib/dashboard/format";
+import { fmtUsd, MONTH_LABELS } from "@/lib/dashboard/format";
 import { useFieldStatus } from "@/hooks/useFieldStatus";
 import { FieldStatusBadge } from "@/components/FieldStatusBadge";
 
@@ -164,6 +164,14 @@ export function PaymentScheduleTable({ payments }: { payments: PaymentRow[] }) {
   const ytdPaid = ytdRows.reduce((s, r) => s + (r.amountPaid ?? 0), 0);
   const ytdPending = ytdRows.reduce((s, r) => s + pendingAmount(r), 0);
 
+  // What is already scheduled for next year, so money that has slid across the year end stays visible.
+  const nextYear = String(Number(currentYear) + 1);
+  const nextRows = allTimeRows.filter((r) => yearOf(r) === nextYear);
+  const hasNext = nextRows.length > 0;
+  const nextDue = nextRows.reduce((s, r) => s + (r.amountDue ?? 0), 0);
+  const nextPaid = nextRows.reduce((s, r) => s + (r.amountPaid ?? 0), 0);
+  const nextPending = nextRows.reduce((s, r) => s + pendingAmount(r), 0);
+
   return (
     <div>
       <div className="mb-4 flex items-baseline justify-between border-b-[1.5px] border-ink pb-2">
@@ -221,13 +229,29 @@ export function PaymentScheduleTable({ payments }: { payments: PaymentRow[] }) {
       </div>
 
       <div className="mb-6 grid grid-cols-3 gap-4">
-        <SummaryStat label="Total Revenue" allTime={fmtUsd(allTimeDue)} ytd={fmtUsd(ytdDue)} ytdYear={currentYear} />
-        <SummaryStat label="Total Paid" allTime={fmtUsd(allTimePaid)} ytd={fmtUsd(ytdPaid)} ytdYear={currentYear} />
+        <SummaryStat
+          label="Total Revenue"
+          allTime={fmtUsd(allTimeDue)}
+          ytd={fmtUsd(ytdDue)}
+          ytdYear={currentYear}
+          next={hasNext ? fmtUsd(nextDue) : undefined}
+          nextYear={nextYear}
+        />
+        <SummaryStat
+          label="Total Paid"
+          allTime={fmtUsd(allTimePaid)}
+          ytd={fmtUsd(ytdPaid)}
+          ytdYear={currentYear}
+          next={hasNext ? fmtUsd(nextPaid) : undefined}
+          nextYear={nextYear}
+        />
         <SummaryStat
           label="Total Pending"
           allTime={fmtUsd(allTimePending)}
           ytd={fmtUsd(ytdPending)}
           ytdYear={currentYear}
+          next={hasNext ? fmtUsd(nextPending) : undefined}
+          nextYear={nextYear}
           accent={allTimePending > 0}
         />
       </div>
@@ -273,10 +297,19 @@ export function PaymentScheduleTable({ payments }: { payments: PaymentRow[] }) {
                         <input
                           type="date"
                           defaultValue={r.dueDate ?? ""}
-                          onBlur={(e) => updateField(r, "due_date", e.target.value, { dueDate: e.target.value || null })}
+                          onBlur={(e) => {
+                            // Only a real change counts as a move: remember where the date started the first time it moves.
+                            const next = e.target.value || null;
+                            const moved = next !== r.dueDate;
+                            updateField(r, "due_date", e.target.value, {
+                              dueDate: next,
+                              ...(moved && r.dueDate ? { originalDueDate: r.originalDueDate ?? r.dueDate } : {}),
+                            });
+                          }}
                           className="w-[7.5rem] border border-line px-1 py-1 text-right text-xs"
                         />
                         <FieldStatusBadge status={fieldStatus.status[`${r.id}:due_date`]} error={fieldStatus.error[`${r.id}:due_date`]} />
+                        <MovedNote originalDueDate={r.originalDueDate} dueDate={r.dueDate} />
                       </td>
                       <td className="px-2 py-2 text-right">
                         <input
@@ -350,6 +383,20 @@ export function PaymentScheduleTable({ payments }: { payments: PaymentRow[] }) {
   );
 }
 
+/** Flags a payment whose due date moved into a different year than it started in. */
+function MovedNote({ originalDueDate, dueDate }: { originalDueDate: string | null; dueDate: string | null }) {
+  if (!originalDueDate || !dueDate) return null;
+  const from = Number(originalDueDate.slice(0, 4));
+  const to = Number(dueDate.slice(0, 4));
+  if (from === to) return null;
+  const month = MONTH_LABELS[Number(originalDueDate.slice(5, 7)) - 1];
+  return (
+    <div className={`mt-0.5 font-mono text-[9.5px] uppercase ${from < to ? "text-warning" : "text-ink/50"}`}>
+      Moved from {month} {from}
+    </div>
+  );
+}
+
 function PillButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
     <button
@@ -369,12 +416,17 @@ function SummaryStat({
   allTime,
   ytd,
   ytdYear,
+  next,
+  nextYear,
   accent,
 }: {
   label: string;
   allTime: string;
   ytd: string;
   ytdYear: string;
+  /** Next year's figure, shown only when something is scheduled then. */
+  next?: string;
+  nextYear: string;
   accent?: boolean;
 }) {
   const valueClass = accent ? "text-warning" : "text-ink";
@@ -389,6 +441,12 @@ function SummaryStat({
         <span className="font-mono text-[10px] uppercase tracking-wide text-ink/40">YTD ({ytdYear})</span>
         <span className={`font-mono text-lg tabular-nums ${valueClass}`}>{ytd}</span>
       </div>
+      {next !== undefined && (
+        <div className="mt-1.5 flex items-baseline justify-between gap-3 border-t border-line pt-1.5">
+          <span className="font-mono text-[10px] uppercase tracking-wide text-ink/40">{nextYear} (Scheduled)</span>
+          <span className={`font-mono text-lg tabular-nums ${valueClass}`}>{next}</span>
+        </div>
+      )}
     </div>
   );
 }

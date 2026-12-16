@@ -1,4 +1,5 @@
 import type { DashboardData, ProjectType, ReferralSource, RevenueRow } from "./types";
+import { carryOverFor, totalPastDue, type CarryOver, type CarryOverTotal } from "./carryover";
 import {
   PROJECT_TYPES,
   monthlyByTypeForYear,
@@ -30,6 +31,18 @@ export interface YoyInsightFacts {
   biggestForecastMonth: { month: string; amount: number; topCategory: ProjectType | null } | null;
   totalOutstanding: number;
   currentYearForecastByMonth: { month: string; amount: number }[];
+  nextYear: number;
+  /** Payments already scheduled for next year. */
+  nextYearScheduledTotal: number;
+  /** Revenue sliding between years; null when the history isn't available. */
+  carryOver: {
+    /** Rescheduled out of the current year into a later one. */
+    movedIntoNextYear: CarryOverTotal;
+    /** Unpaid and already late, still counted in the year it was due. */
+    pastDueUnpaid: CarryOverTotal;
+    /** Rescheduled or collected late from the prior year into the current one. */
+    carriedIntoCurrentYearFromPrior: CarryOverTotal;
+  } | null;
 }
 
 function monthlyReferralAmounts(rows: RevenueRow[], year: number, month: number, referralSources: ReferralSource[]) {
@@ -46,7 +59,7 @@ function monthlyReferralAmounts(rows: RevenueRow[], year: number, month: number,
 }
 
 /** All deterministic, computed straight from the data — nothing here is inferred or guessed. */
-export function computeYoyInsightFacts(data: DashboardData, currentYear: number): YoyInsightFacts {
+export function computeYoyInsightFacts(data: DashboardData, currentYear: number, carryOver?: CarryOver): YoyInsightFacts {
   const priorYear = currentYear - 1;
   const combined = [...data.collected, ...data.forecast];
 
@@ -122,5 +135,22 @@ export function computeYoyInsightFacts(data: DashboardData, currentYear: number)
     biggestForecastMonth,
     totalOutstanding,
     currentYearForecastByMonth,
+    nextYear: currentYear + 1,
+    nextYearScheduledTotal: yearTotal(data.forecast, currentYear + 1),
+    carryOver: carryOver ? summarizeCarryOver(carryOver, currentYear) : null,
+  };
+}
+
+function summarizeCarryOver(carryOver: CarryOver, currentYear: number): NonNullable<YoyInsightFacts["carryOver"]> {
+  const none: CarryOverTotal = { amount: 0, count: 0 };
+  const now = carryOverFor(carryOver, currentYear);
+  const prior = carryOverFor(carryOver, currentYear - 1);
+  return {
+    movedIntoNextYear: now?.pushed ?? none,
+    pastDueUnpaid: totalPastDue(carryOver),
+    carriedIntoCurrentYearFromPrior: {
+      amount: (prior?.pushed.amount ?? 0) + (prior?.paidLate.amount ?? 0),
+      count: (prior?.pushed.count ?? 0) + (prior?.paidLate.count ?? 0),
+    },
   };
 }

@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getDashboardData } from "@/lib/dashboard/queries";
+import { getCarryOver } from "@/lib/dashboard/carryOverQueries";
 import {
   getAllActiveProjectOptions,
   getAllSubcontractorOptions,
@@ -35,6 +36,7 @@ export default async function HomePage() {
 
   const [
     data,
+    carryOver,
     timeEntries,
     subcontractors,
     activeProjects,
@@ -54,6 +56,7 @@ export default async function HomePage() {
     marketIntelRun,
   ] = await Promise.all([
     getDashboardData(),
+    getCarryOver(),
     getAllTimeEntriesForAdmin(),
     getAllSubcontractorOptions(),
     getAllActiveProjectOptions(),
@@ -85,6 +88,7 @@ export default async function HomePage() {
   return (
     <Dashboard
       data={data}
+      carryOver={carryOver}
       userEmail={user?.email}
       contractedWork={{ timeEntries, subcontractors, activeProjects, assignments, rates }}
       projects={projects}

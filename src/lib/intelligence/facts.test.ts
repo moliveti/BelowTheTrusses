@@ -304,7 +304,7 @@ describe("outstandingBalanceSignals", () => {
 });
 
 function forecastRow(month: number, amount: number): RevenueRow {
-  return { year: 2026, month, type: "Furniture", amount, referralSourceId: null, projectId: "p-1", projectName: "P" };
+  return { year: 2026, month, day: 15, type: "Furniture", amount, referralSourceId: null, projectId: "p-1", projectName: "P" };
 }
 
 describe("forecastConcentrationSignal", () => {

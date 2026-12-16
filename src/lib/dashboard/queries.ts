@@ -14,6 +14,7 @@ function toRevenueRow(
   return {
     year: d.getUTCFullYear(),
     month: d.getUTCMonth() + 1,
+    day: d.getUTCDate(),
     type: type as ProjectType,
     amount,
     referralSourceId,

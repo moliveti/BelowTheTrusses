@@ -10,4 +10,6 @@ export interface PaymentRow {
   paidDate: string | null;
   amountPaid: number | null;
   status: string;
+  /** Where the due date started, if it has been moved since the history began. */
+  originalDueDate: string | null;
 }
