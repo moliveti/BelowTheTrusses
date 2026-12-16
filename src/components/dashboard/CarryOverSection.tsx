@@ -117,12 +117,7 @@ export function CarryOverSection({
   const [expanded, setExpanded] = useState(false);
   const [open, setOpen] = useState<number | null>(null);
   const now = carryOverFor(carryOver, currentYear);
-  const prior = carryOverFor(carryOver, currentYear - 1);
   const rows = carryOver.years.filter((y) => y.items.length > 0 || y.fromYear === currentYear);
-
-  const priorCarried: CarryOverTotal = prior
-    ? { amount: prior.pushed.amount + prior.paidLate.amount, count: prior.pushed.count + prior.paidLate.count }
-    : { amount: 0, count: 0 };
 
   return (
     <div className={kpiCardClass(false)}>
@@ -132,7 +127,6 @@ export function CarryOverSection({
           <div className="flex flex-wrap gap-x-5 gap-y-1 font-mono text-xs">
             <Inline label={`moved into ${currentYear + 1}`} total={now?.pushed ?? { amount: 0, count: 0 }} warn />
             <Inline label="past due" total={totalPastDue(carryOver)} warn />
-            <Inline label={`carried into ${currentYear}`} total={priorCarried} />
           </div>
         </div>
 

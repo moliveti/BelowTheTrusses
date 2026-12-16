@@ -17,12 +17,6 @@ const sumBetween = (rows: RevenueRow[], from: number, to: number): number =>
     return k >= from && k <= to ? s + r.amount : s;
   }, 0);
 
-/** Scheduled payments due today or later: the only part of the forecast that is still ahead of us. */
-export function upcomingRows(rows: RevenueRow[], today: string): RevenueRow[] {
-  const t = isoKey(today);
-  return rows.filter((r) => rowKey(r) >= t);
-}
-
 export type PaceKind = "year" | "quarter" | "month";
 
 export interface PaceRow {
@@ -31,17 +25,17 @@ export interface PaceRow {
   label: string;
   /** "Jan 1 – Dec 16" */
   range: string;
+  /** Today, as "Dec 16". */
+  through: string;
+  /** The same period a year earlier: "2025", "Q4 2025", "Dec 2025". */
+  priorLabel: string;
   /** Cash collected from the start of the period through today. */
   collected: number;
   /** Collected over the same dates one year earlier. */
   priorToDate: number;
-  /** Everything collected in the whole of the same period last year. */
-  priorFull: number;
   delta: number;
   /** Null when there was nothing collected at this point last year to compare with. */
   deltaPct: number | null;
-  /** Scheduled for the rest of this period (due today or later). */
-  dueAhead: number;
 }
 
 function rangeLabel(startMonth: number, startDay: number, month: number, day: number): string {
@@ -51,40 +45,34 @@ function rangeLabel(startMonth: number, startDay: number, month: number, day: nu
 }
 
 /** How this year, this quarter and this month are going against the same point last year. */
-export function computePace(collected: RevenueRow[], forecast: RevenueRow[], today: string): PaceRow[] {
+export function computePace(collected: RevenueRow[], today: string): PaceRow[] {
   const [year, month, day] = today.split("-").map(Number);
   const quarterStart = Math.floor((month - 1) / 3) * 3 + 1;
   const quarter = Math.floor((month - 1) / 3) + 1;
+  const priorYear = year - 1;
 
-  const periods: { kind: PaceKind; label: string; startMonth: number; endMonth: number }[] = [
-    { kind: "year", label: String(year), startMonth: 1, endMonth: 12 },
-    { kind: "quarter", label: `Q${quarter} ${year}`, startMonth: quarterStart, endMonth: quarterStart + 2 },
-    { kind: "month", label: `${MONTH_LABELS[month - 1]} ${year}`, startMonth: month, endMonth: month },
+  const periods: { kind: PaceKind; name: (y: number) => string; startMonth: number }[] = [
+    { kind: "year", name: String, startMonth: 1 },
+    { kind: "quarter", name: (y) => `Q${quarter} ${y}`, startMonth: quarterStart },
+    { kind: "month", name: (y) => `${MONTH_LABELS[month - 1]} ${y}`, startMonth: month },
   ];
 
-  return periods.map(({ kind, label, startMonth, endMonth }) => {
-    const start = dateKey(year, startMonth, 1);
-    const end = dateKey(year, endMonth, daysIn(year, endMonth));
-    const todayKey = dateKey(year, month, day);
-
+  return periods.map(({ kind, name, startMonth }) => {
     // Same calendar dates a year earlier; Feb 29 falls back to Feb 28.
-    const priorYear = year - 1;
-    const priorStart = dateKey(priorYear, startMonth, 1);
     const priorToday = dateKey(priorYear, month, Math.min(day, daysIn(priorYear, month)));
-    const priorEnd = dateKey(priorYear, endMonth, daysIn(priorYear, endMonth));
 
-    const now = sumBetween(collected, start, todayKey);
-    const before = sumBetween(collected, priorStart, priorToday);
+    const now = sumBetween(collected, dateKey(year, startMonth, 1), dateKey(year, month, day));
+    const before = sumBetween(collected, dateKey(priorYear, startMonth, 1), priorToday);
     return {
       kind,
-      label,
+      label: name(year),
       range: rangeLabel(startMonth, 1, month, day),
+      through: `${MONTH_LABELS[month - 1]} ${day}`,
+      priorLabel: name(priorYear),
       collected: now,
       priorToDate: before,
-      priorFull: sumBetween(collected, priorStart, priorEnd),
       delta: now - before,
       deltaPct: yoyDeltaPct(now, before),
-      dueAhead: sumBetween(forecast, todayKey, end),
     };
   });
 }

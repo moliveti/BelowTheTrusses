@@ -33,7 +33,7 @@ export function AIAnalyticsTab({
           <h2 className="text-lg font-normal">Year-over-Year Revenue</h2>
           <span className="font-mono text-[10.5px] uppercase tracking-wide text-ink/50">Revenue + Forecast</span>
         </div>
-        <YoyChart collectedRows={collectedRows} forecastRows={forecastRows} showForecast currentYear={currentYear} />
+        <YoyChart collectedRows={collectedRows} forecastRows={forecastRows} currentYear={currentYear} />
       </section>
 
       <InsightsBlurb />

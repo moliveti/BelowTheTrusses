@@ -4,6 +4,9 @@ import { yoyDeltaPct } from "@/lib/dashboard/aggregate";
 import { fmtUsd } from "@/lib/dashboard/format";
 import { kpiCardClass } from "./kpiCard";
 
+/** Revenue plus forecast for a year: collected, still scheduled, and late but not yet collected. */
+const yearForecast = (y: YearSummary) => y.collected + y.dueAhead + y.pastDue;
+
 /** One line per year: what was collected, what is still scheduled, and what is late. */
 export function RevenueByYear({
   years,
@@ -17,7 +20,7 @@ export function RevenueByYear({
   referralTotal: number;
 }) {
   const moved = carryOverFor(carryOver, currentYear)?.pushed ?? { amount: 0, count: 0 };
-  const scale = Math.max(1, ...years.map((y) => y.collected + y.dueAhead + y.pastDue));
+  const scale = Math.max(1, ...years.map(yearForecast));
 
   return (
     <div className={kpiCardClass(false)}>
@@ -38,8 +41,8 @@ export function RevenueByYear({
 
       <div className="space-y-2.5">
         {years.map((y, i) => {
-          const total = y.collected + y.dueAhead;
-          const prior = i > 0 ? years[i - 1].collected + years[i - 1].dueAhead : 0;
+          const total = yearForecast(y);
+          const prior = i > 0 ? yearForecast(years[i - 1]) : 0;
           const isCurrent = y.year === currentYear;
           const isFuture = y.year > currentYear;
           const delta = !isFuture && i > 0 ? yoyDeltaPct(total, prior) : null;
@@ -73,11 +76,7 @@ export function RevenueByYear({
                       {fmtUsd(y.collected)} collected · {fmtUsd(y.dueAhead)} due by Dec 31
                     </div>
                   )}
-                  {y.pastDue > 0 && (
-                    <div className="text-warning">
-                      {fmtUsd(y.pastDue)} past due, not collected{isCurrent ? ` — ${fmtUsd(total + y.pastDue)} if all comes in` : ""}
-                    </div>
-                  )}
+                  {y.pastDue > 0 && <div className="text-warning">includes {fmtUsd(y.pastDue)} past due, not yet collected</div>}
                   {isCurrent && moved.count > 0 && <div className="text-warning">{fmtUsd(moved.amount)} moved into {currentYear + 1}</div>}
                   {y.year === currentYear + 1 && moved.count > 0 && (
                     <div className="text-ink/60">includes {fmtUsd(Math.min(moved.amount, total))} moved from {currentYear}</div>

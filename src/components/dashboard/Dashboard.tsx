@@ -20,7 +20,6 @@ import type { Signal } from "@/lib/intelligence/types";
 import type { BackupRow, CurrentCycleStatus } from "@/lib/backup/queries";
 import type { GovernmentOpportunity, MarketIntelLead, MarketIntelRun } from "@/lib/government/types";
 import { yearTotal, yoyDeltaPct, referralTotals } from "@/lib/dashboard/aggregate";
-import { upcomingRows } from "@/lib/dashboard/pace";
 import { FinancialDashboardTab } from "./FinancialDashboardTab";
 import { AIAnalyticsTab } from "./AIAnalyticsTab";
 import { ReferralsTab } from "./ReferralsTab";
@@ -99,12 +98,9 @@ export function Dashboard({
   const today = `${currentYear}-${String(currentMonth).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 
   const [mode, setMode] = useState<RevenueMode>("revenue");
-  // The forecast is what is still ahead: payments already past due are shown separately as
-  // late (they will either come in or move to a later year), not as forecast in months that are over.
-  const rows = useMemo(
-    () => (mode === "revenue" ? data.collected : [...data.collected, ...upcomingRows(data.forecast, today)]),
-    [mode, data, today]
-  );
+  // The Financial Dashboard is always revenue plus forecast (collected + everything still unpaid,
+  // in the month it was due). The mode toggle now only applies to the Referral Sources tab.
+  const rows = useMemo(() => [...data.collected, ...data.forecast], [data]);
 
   // Quote amounts are owner-only (Amy + Mariano); anyone else gets null and keeps the Business Mix widget.
   // Starting a commercial project is owner-only (Amy + Mariano); clients that already
@@ -161,8 +157,6 @@ export function Dashboard({
           rows={rows}
           collectedRows={data.collected}
           forecastRows={data.forecast}
-          mode={mode}
-          onModeChange={setMode}
           today={today}
           currentYear={currentYear}
           currentMonth={currentMonth}

@@ -1,11 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import type { RevenueMode, RevenueRow } from "@/lib/dashboard/types";
+import type { RevenueRow } from "@/lib/dashboard/types";
 import type { PendingQuotes } from "@/lib/quotes/pipeline";
 import type { CarryOver } from "@/lib/dashboard/carryover";
 import { computePace, summarizeYears } from "@/lib/dashboard/pace";
-import { ModeToggle } from "./ModeToggle";
 import { RevenueByYear } from "./RevenueByYear";
 import { PaceCard } from "./PaceCard";
 import { CarryOverSection } from "./CarryOverSection";
@@ -17,19 +16,16 @@ export function FinancialDashboardTab({
   rows,
   collectedRows,
   forecastRows,
-  mode,
-  onModeChange,
   today,
   currentYear,
   currentMonth,
   carryOver,
   pendingQuotes,
 }: {
+  /** Revenue plus forecast: everything collected and everything still unpaid. */
   rows: RevenueRow[];
   collectedRows: RevenueRow[];
   forecastRows: RevenueRow[];
-  mode: RevenueMode;
-  onModeChange: (mode: RevenueMode) => void;
   /** Today as YYYY-MM-DD, the one date every pace and "past due" figure is measured from. */
   today: string;
   currentYear: number;
@@ -41,7 +37,7 @@ export function FinancialDashboardTab({
   const [mixPeriod, setMixPeriod] = useState<MixPeriod>("ytd");
 
   const years = useMemo(() => summarizeYears(collectedRows, forecastRows, today), [collectedRows, forecastRows, today]);
-  const pace = useMemo(() => computePace(collectedRows, forecastRows, today), [collectedRows, forecastRows, today]);
+  const pace = useMemo(() => computePace(collectedRows, today), [collectedRows, today]);
   const referralTotal = useMemo(() => rows.filter((r) => r.referralSourceId).reduce((s, r) => s + r.amount, 0), [rows]);
 
   function handleYearClick(year: number) {
@@ -53,10 +49,6 @@ export function FinancialDashboardTab({
       <div className="mb-4 flex items-baseline justify-between border-b-[1.5px] border-ink pb-2">
         <h2 className="text-lg font-normal">Dashboard</h2>
         <span className="font-mono text-[10.5px] uppercase tracking-wide text-ink/50">How Are We Doing?</span>
-      </div>
-
-      <div className="mb-4 flex items-center justify-end">
-        <ModeToggle mode={mode} onChange={onModeChange} />
       </div>
 
       <section className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -80,16 +72,9 @@ export function FinancialDashboardTab({
       <section className="mb-12">
         <div className="mb-4 flex items-baseline justify-between border-b-[1.5px] border-ink pb-2">
           <h2 className="text-lg font-normal">Year-over-Year Revenue</h2>
-          <span className="font-mono text-[10.5px] uppercase tracking-wide text-ink/50">
-            {mode === "revenue" ? "Cash Collected" : "Revenue + Forecast"}
-          </span>
+          <span className="font-mono text-[10.5px] uppercase tracking-wide text-ink/50">Revenue + Forecast</span>
         </div>
-        <YoyChart
-          collectedRows={collectedRows}
-          forecastRows={forecastRows}
-          showForecast={mode === "revenue_forecast"}
-          currentYear={currentYear}
-        />
+        <YoyChart collectedRows={collectedRows} forecastRows={forecastRows} currentYear={currentYear} />
       </section>
 
       <section className="mb-12">

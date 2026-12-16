@@ -14,29 +14,22 @@ import { Line } from "react-chartjs-2";
 import type { RevenueRow } from "@/lib/dashboard/types";
 import { distinctYears, monthlyTotalsForYear } from "@/lib/dashboard/aggregate";
 import { fmtUsd, fmtUsdCompact, MONTH_LABELS } from "@/lib/dashboard/format";
-import { upcomingRows } from "@/lib/dashboard/pace";
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend, Filler);
 
 const NEUTRAL_COLORS = ["#9aa5ad", "#5c7a63", "#8a7a5f", "#6b7d99"];
 
+/** Revenue plus forecast by month: what was collected, plus everything still unpaid in the month it was due. */
 export function YoyChart({
   collectedRows,
   forecastRows,
-  showForecast,
   currentYear,
 }: {
   collectedRows: RevenueRow[];
   forecastRows: RevenueRow[];
-  showForecast: boolean;
   currentYear: number;
 }) {
-  // Only payments still ahead count as forecast; ones already past due have slipped, not been forecast.
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const aheadRows = upcomingRows(forecastRows, today);
-
-  const allRows = [...collectedRows, ...aheadRows];
+  const allRows = [...collectedRows, ...forecastRows];
   const years = distinctYears(allRows);
 
   if (years.length === 0) {
@@ -49,21 +42,15 @@ export function YoyChart({
 
   // dataIndex -> forecast $ for the current year, so the tooltip can show
   // the forecast slice on its own rather than the cumulative stacked value.
-  const forecastByMonth = monthlyTotalsForYear(aheadRows, currentYear);
-
-  // Past years show what was collected; money not yet received only counts when the forecast is on.
-  const pastRows = showForecast ? allRows : collectedRows;
+  const forecastByMonth = monthlyTotalsForYear(forecastRows, currentYear);
 
   const datasets = years.map((year, i) => {
-    const isCurrent = year === currentYear;
-
-    // A future year only has scheduled payments: a dashed line, and only alongside the forecast.
+    // A future year only has scheduled payments: a dashed line.
     if (year > currentYear) {
-      if (!showForecast) return [];
       return [
         {
           label: `${year} Scheduled`,
-          data: monthlyTotalsForYear(aheadRows, year),
+          data: monthlyTotalsForYear(forecastRows, year),
           borderColor: NEUTRAL_COLORS[i % NEUTRAL_COLORS.length],
           borderDash: [4, 3],
           backgroundColor: "transparent",
@@ -76,7 +63,7 @@ export function YoyChart({
       ];
     }
 
-    if (isCurrent && showForecast) {
+    if (year === currentYear) {
       const revenueMonthly = monthlyTotalsForYear(collectedRows, currentYear);
       const cumulativeMonthly = revenueMonthly.map((v, idx) => v + forecastByMonth[idx]);
       return [
@@ -113,13 +100,13 @@ export function YoyChart({
     return [
       {
         label: String(year),
-        data: monthlyTotalsForYear(pastRows, year),
-        borderColor: isCurrent ? "#b8894a" : NEUTRAL_COLORS[i % NEUTRAL_COLORS.length],
-        backgroundColor: isCurrent ? "rgba(184,137,74,0.08)" : "transparent",
-        borderWidth: isCurrent ? 2.5 : 2,
+        data: monthlyTotalsForYear(allRows, year),
+        borderColor: NEUTRAL_COLORS[i % NEUTRAL_COLORS.length],
+        backgroundColor: "transparent",
+        borderWidth: 2,
         tension: 0.25,
         pointRadius: 2,
-        fill: isCurrent,
+        fill: false,
         order: 2,
       },
     ];
@@ -138,7 +125,8 @@ export function YoyChart({
               callbacks: {
                 label: (c) => {
                   if (c.dataset.label?.endsWith("Forecast")) {
-                    return `Forecast: ${fmtUsd(forecastByMonth[c.dataIndex])}`;
+                    // The dashed line is drawn at the month's total; say both parts.
+                    return `Forecast: ${fmtUsd(forecastByMonth[c.dataIndex])} (month total ${fmtUsd(c.parsed.y as number)})`;
                   }
                   return `${c.dataset.label}: ${fmtUsd(c.parsed.y as number)}`;
                 },
